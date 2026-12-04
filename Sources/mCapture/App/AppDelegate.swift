@@ -27,7 +27,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 메뉴바 아이콘 다음에 만들어 왼쪽에 CPU·MEM 항목이 놓인다
         systemMonitor.start()
 
-        ScreenCapturer.prepare()
+        SelectionOverlayController.prepare()
+        ScreenCapturer.prepare(excludingWindowIDs: SelectionOverlayController.preparedWindowIDs)
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(refreshCapturePreparation), name: NSWorkspace.didWakeNotification, object: nil
         )
@@ -71,7 +72,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func refreshCapturePreparation() {
         ScreenCapturer.invalidate()
-        ScreenCapturer.prepare()
+        SelectionOverlayController.prepare()
+        ScreenCapturer.prepare(excludingWindowIDs: SelectionOverlayController.preparedWindowIDs)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

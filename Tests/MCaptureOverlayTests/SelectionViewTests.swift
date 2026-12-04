@@ -93,11 +93,40 @@ struct SelectionViewTests {
         view.mouseDragged(with: try event(.leftMouseDragged, CGPoint(x: 100, y: 25)))
         view.mouseUp(with: try event(.leftMouseUp, CGPoint(x: 100, y: 25)))
         let moved = try #require(picked)
-        let imageScale = CGFloat(100) / NSScreen.screens[0].frame.width
-        #expect(moved.width == (75 * imageScale).rounded())
-        #expect(moved.height == (50 * imageScale).rounded())
+        #expect(moved.width == 75)
+        #expect(moved.height == 50)
         #expect(moved.minX > 0)
         #expect(moved.minY > 0)
+    }
+
+    /// 드래그 도중 이미지가 연결되어도 논리 좌표의 앵커와 선택 크기는 유지된다.
+    @Test func attachingImageDuringDragPreservesCoordinates() throws {
+        _ = NSApplication.shared
+        let screen = try #require(NSScreen.screens.first)
+        let panel = OverlayPanel(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        let view = SelectionView(screen: screen, frame: panel.frame)
+        panel.contentView = view
+        let context = try #require(CGContext(data: nil, width: 100, height: 100, bitsPerComponent: 8,
+                                            bytesPerRow: 400, space: CGColorSpaceCreateDeviceRGB(),
+                                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let shot = ScreenShot(screen: screen, image: try #require(context.makeImage()))
+        func event(_ type: NSEvent.EventType, _ point: CGPoint) throws -> NSEvent {
+            try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                                            windowNumber: panel.windowNumber, context: nil,
+                                            eventNumber: 1, clickCount: 1, pressure: 1))
+        }
+        var intent: SelectionIntent?
+        view.onFinish = { intent = $0 }
+        view.mouseDown(with: try event(.leftMouseDown, CGPoint(x: 10, y: 90)))
+        view.mouseDragged(with: try event(.leftMouseDragged, CGPoint(x: 30, y: 70)))
+        view.attach(shot)
+        view.mouseDragged(with: try event(.leftMouseDragged, CGPoint(x: 70, y: 50)))
+        view.mouseUp(with: try event(.leftMouseUp, CGPoint(x: 70, y: 50)))
+        guard case .area(let rect) = intent else { Issue.record("영역 선택이 필요합니다"); return }
+        #expect(rect == CGRect(x: 10, y: 10, width: 60, height: 40))
+        guard case .area(let pixels) = intent?.resolve(in: shot) else { Issue.record("픽셀 영역이 필요합니다"); return }
+        #expect(pixels.minX == (10 * shot.scale).rounded())
+        #expect(pixels.maxX == (70 * shot.scale).rounded())
     }
 
 }

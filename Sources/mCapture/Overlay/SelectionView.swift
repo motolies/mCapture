@@ -1,7 +1,7 @@
 import AppKit
 import MCaptureCore
 
-/// 멈춘 화면 위에서 영역을 고르는 뷰. 선택 영역은 이미지 픽셀 좌표로 관리한다
+/// 이미지 준비 전에도 영역을 고르는 뷰. 선택 상태는 화면의 논리 좌표로 유지한다
 /// 창 모드에서는 커서 아래 창을 강조하고 클릭하면 그 창을 고른다. 드래그하면 영역 모드와 같다
 /// 색 모드(컬러 피커)에서는 화면을 어둡게 하지 않고, 클릭하면 확대경 가운데 픽셀 색을 고른다
 final class SelectionView: FlippedView {
@@ -11,16 +11,22 @@ final class SelectionView: FlippedView {
         let rect: CGRect
     }
 
-    var onFinish: ((SelectionPick) -> Void)?
+    var onFinish: ((SelectionIntent) -> Void)?
+    var onFirstDraw: (() -> Void)?
     var onCancel: (() -> Void)?
     var onDragStart: (() -> Void)?
     var onPointerActivity: (() -> Void)?
 
     private let profile = OverlayProfile()
 
-    private let shot: ScreenShot
-    private let scale: CGFloat
-    private let imageBounds: CGRect
+    private let screen: NSScreen
+    private var shot: ScreenShot?
+    private var acceptsSelection = true
+    private var scale: CGFloat { shot?.scale ?? screen.backingScaleFactor }
+    private var imageBounds: CGRect {
+        guard let shot else { return .zero }
+        return CGRect(x: 0, y: 0, width: shot.image.width, height: shot.image.height)
+    }
     private let imageView = ImageLayerView()
     private let marksView = DrawingView()
     private let crosshairLayers = (0..<4).map { _ in CALayer() }
@@ -39,9 +45,9 @@ final class SelectionView: FlippedView {
     private var drawnHighlight: CGRect?
 
     private var mouse: CGPoint?          // 뷰 좌표, 화면 밖이면 nil
-    private var anchor: CGPoint?         // 드래그 시작점 (이미지 픽셀)
-    private var current: CGPoint?        // 드래그 현재점 (이미지 픽셀)
-    private var selection: CGRect?       // 이미지 픽셀
+    private var anchor: CGPoint?         // 드래그 시작점 (논리 좌표)
+    private var current: CGPoint?        // 드래그 현재점 (논리 좌표)
+    private var selection: CGRect?       // 논리 좌표
     private var dragDistance: CGFloat = 0
     private var lastDragPoint: CGPoint?
     private var movingWithSpace = false
@@ -53,16 +59,20 @@ final class SelectionView: FlippedView {
         static let highlight = CGColor(srgbRed: 0, green: 0.48, blue: 1, alpha: 1)
     }
 
-    init(shot: ScreenShot, frame: NSRect, windows: [WindowRegion] = [], pickingColor: Bool = false) {
-        self.shot = shot
+    /// 캡처가 끝난 기존 모드는 생성할 때 이미지를 함께 연결한다.
+    convenience init(shot: ScreenShot, frame: NSRect, windows: [WindowRegion] = [], pickingColor: Bool = false) {
+        self.init(screen: shot.screen, frame: frame, windows: windows, pickingColor: pickingColor)
+        attach(shot)
+    }
+
+    /// 이미지 없이 딤·십자선·드래그부터 표시할 수 있도록 화면 정보로 생성한다.
+    init(screen: NSScreen, frame: NSRect, windows: [WindowRegion] = [], pickingColor: Bool = false) {
+        self.screen = screen
         self.windows = windows
         self.pickingColor = pickingColor
-        self.scale = shot.scale
-        self.imageBounds = CGRect(x: 0, y: 0, width: shot.image.width, height: shot.image.height)
         super.init(frame: frame)
         wantsLayer = true
 
-        imageView.image = shot.image
         imageView.frame = bounds
         imageView.autoresizingMask = [.width, .height]
         addSubview(imageView)
@@ -87,7 +97,29 @@ final class SelectionView: FlippedView {
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    /// 첫 프레임부터 현재 커서 위치에 확대경·창 강조를 표시한다.
+    /// 진행 중인 드래그를 유지한 채 이미지를 연결하고 픽셀에 의존하는 표시만 갱신한다.
+    func attach(_ shot: ScreenShot) {
+        self.shot = shot
+        imageView.image = shot.image
+        sampledPixel = nil
+        sampledColor = nil
+        invalidateMarks()
+        requestDisplay(bounds)
+    }
+
+    /// 이미지가 오기 전에 선택을 끝냈으면 취소 이외의 입력을 잠시 막는다.
+    func lockSelection() {
+        acceptsSelection = false
+        updateCrosshair()
+    }
+
+    /// 유효한 픽셀이 없는 선택은 새로 고를 수 있게 돌린다.
+    func resumeInteraction() {
+        acceptsSelection = true
+        resetInteraction()
+    }
+
+    /// 첫 프레임부터 현재 커서 위치에 십자선과 준비된 이미지의 확대경을 표시한다.
     func prepareForPresentation() {
         guard let window else { return }
         let location = NSEvent.mouseLocation
@@ -122,14 +154,6 @@ final class SelectionView: FlippedView {
 
     // MARK: - 좌표 변환
 
-    private func toImage(_ point: CGPoint) -> CGPoint {
-        RectMath.clamp(CGPoint(x: (point.x * scale).rounded(), y: (point.y * scale).rounded()), to: imageBounds)
-    }
-
-    private func toView(_ rect: CGRect) -> CGRect {
-        CGRect(x: rect.minX / scale, y: rect.minY / scale, width: rect.width / scale, height: rect.height / scale)
-    }
-
     private func location(_ event: NSEvent) -> CGPoint {
         convert(event.locationInWindow, from: nil)
     }
@@ -151,6 +175,7 @@ final class SelectionView: FlippedView {
     }
 
     override func mouseEntered(with event: NSEvent) {
+        guard acceptsSelection else { return }
         let started = profile.start()
         defer {
             profile.end("mouse.handler", since: started)
@@ -177,6 +202,7 @@ final class SelectionView: FlippedView {
     }
 
     override func mouseMoved(with event: NSEvent) {
+        guard acceptsSelection else { return }
         let started = profile.start()
         defer {
             profile.end("mouse.handler", since: started)
@@ -201,6 +227,7 @@ final class SelectionView: FlippedView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        guard acceptsSelection else { return }
         let started = profile.start()
         defer {
             profile.end("mouse.handler", since: started)
@@ -212,13 +239,11 @@ final class SelectionView: FlippedView {
         window?.makeFirstResponder(self)
         // 색 모드: 확대경 가운데 픽셀 색으로 끝낸다 (⇧클릭은 RGB 형식)
         if pickingColor {
-            if let color = sampleColor(at: centerPixel(at: location(event))) {
-                onFinish?(.color(color, asRGB: event.modifierFlags.contains(.shift)))
-            }
+            onFinish?(.color(at: location(event), asRGB: event.modifierFlags.contains(.shift)))
             return
         }
         onDragStart?()
-        let point = toImage(location(event))
+        let point = RectMath.clamp(location(event), to: bounds)
         anchor = point
         current = point
         selection = nil
@@ -228,6 +253,7 @@ final class SelectionView: FlippedView {
     }
 
     override func mouseDragged(with event: NSEvent) {
+        guard acceptsSelection else { return }
         let started = profile.start()
         defer {
             profile.end("mouse.handler", since: started)
@@ -236,13 +262,13 @@ final class SelectionView: FlippedView {
         onPointerActivity?()
         let viewPoint = location(event)
         mouse = viewPoint
-        let point = toImage(viewPoint)
+        let point = RectMath.clamp(viewPoint, to: bounds)
         if let last = lastDragPoint {
-            dragDistance += hypot(point.x - last.x, point.y - last.y) / scale
+            dragDistance += hypot(point.x - last.x, point.y - last.y)
         }
         if movingWithSpace, let anchor, let current, let last = lastDragPoint {
             // Space를 누른 동안에는 크기를 유지한 채 선택 영역을 옮긴다
-            let moved = RectMath.moved(RectMath.rect(from: anchor, to: current), dx: point.x - last.x, dy: point.y - last.y, within: imageBounds)
+            let moved = RectMath.moved(RectMath.rect(from: anchor, to: current), dx: point.x - last.x, dy: point.y - last.y, within: bounds)
             let dx = moved.minX - min(anchor.x, current.x)
             let dy = moved.minY - min(anchor.y, current.y)
             self.anchor = CGPoint(x: anchor.x + dx, y: anchor.y + dy)
@@ -256,10 +282,10 @@ final class SelectionView: FlippedView {
 
     override func mouseUp(with event: NSEvent) {
         defer { anchor = nil; current = nil; lastDragPoint = nil }
-        guard anchor != nil else { return }
+        guard acceptsSelection, anchor != nil else { return }
         if dragDistance < Metrics.clickThreshold {
             onFinish?(hoveredWindow.map { .window($0.id) } ?? .display)
-        } else if let selection, selection.width >= 1, selection.height >= 1 {
+        } else if let selection, selection.width > 0, selection.height > 0 {
             onFinish?(.area(selection))
         } else {
             resetInteraction()
@@ -273,6 +299,7 @@ final class SelectionView: FlippedView {
     // MARK: - 키보드
 
     override func keyDown(with event: NSEvent) {
+        guard acceptsSelection || event.keyCode == 53 else { return }
         switch event.keyCode {
         case 53:  // Esc
             onCancel?()
@@ -295,8 +322,7 @@ final class SelectionView: FlippedView {
         let screenPoint = NSEvent.mouseLocation
         guard NSMouseInRect(screenPoint, window.frame, false) else { return }
         let point = convert(window.convertPoint(fromScreen: screenPoint), from: nil)
-        guard let color = sampleColor(at: centerPixel(at: point)) else { return }
-        onFinish?(.color(color, asRGB: false))
+        onFinish?(.color(at: point, asRGB: false))
     }
 
     // 뷰 좌표 아래의 이미지 픽셀 (확대경 가운데 칸)
@@ -305,13 +331,13 @@ final class SelectionView: FlippedView {
     }
 
     override func flagsChanged(with event: NSEvent) {
-        if anchor != nil { updateSelection(square: event.modifierFlags.contains(.shift)) }
+        if acceptsSelection, anchor != nil { updateSelection(square: event.modifierFlags.contains(.shift)) }
     }
 
     private func updateSelection(square: Bool) {
         guard let anchor, let current else { return }
-        let rect = RectMath.pixelRounded(RectMath.rect(from: anchor, to: current, square: square))
-        selection = RectMath.clamp(rect, to: imageBounds)
+        let rect = RectMath.rect(from: anchor, to: current, square: square)
+        selection = RectMath.clamp(rect, to: bounds)
         invalidateMarks()
     }
 
@@ -323,7 +349,7 @@ final class SelectionView: FlippedView {
         loupeState = nil
         drawnRegions.removeAll()
         updateCrosshair()
-        profile.report(context: "screen=\(shot.screen.frame) backing=\(window?.backingScaleFactor ?? 1) imageScale=\(scale) executable=\(Bundle.main.executablePath ?? "") build=\(Bundle.main.infoDictionary?["MCaptureGitCommit"] ?? "unknown")")
+        profile.report(context: "screen=\(screen.frame) backing=\(window?.backingScaleFactor ?? 1) imageScale=\(scale) executable=\(Bundle.main.executablePath ?? "") build=\(Bundle.main.infoDictionary?["MCaptureGitCommit"] ?? "unknown")")
     }
 
     private func requestDisplay(_ rect: NSRect) {
@@ -355,7 +381,7 @@ final class SelectionView: FlippedView {
     private func currentRegions() -> [NSRect] {
         var regions: [NSRect] = []
         if let selection {
-            let rect = toView(selection)
+            let rect = selection
             regions.append(rect.insetBy(dx: -3, dy: -3))
             regions.append(sizeLabelRect(for: rect).insetBy(dx: -2, dy: -2))
         }
@@ -366,10 +392,14 @@ final class SelectionView: FlippedView {
     }
 
     private func drawMarks(_ ctx: CGContext, dirty: NSRect) {
+        if let onFirstDraw {
+            self.onFirstDraw = nil
+            onFirstDraw()
+        }
         let started = profile.start()
         defer { profile.end("draw", since: started) }
         profile.drawing(marksView)
-        let selectionRect = selection.map(toView)
+        let selectionRect = selection
 
         // 선택 영역(창 모드에서는 강조한 창) 밖을 어둡게. 색 모드는 색을 보는 기능이라 어둡게 하지 않는다
         let highlight = highlightRect
@@ -395,7 +425,7 @@ final class SelectionView: FlippedView {
             drawSizeLabel(for: selectionRect)
         }
 
-        if let loupeState {
+        if let loupeState, let shot {
             Loupe.draw(ctx, image: shot.image, center: loupeState.pixel, readable: imageBounds,
                        info: loupeState.info, in: loupeState.frame)
         }
@@ -410,7 +440,7 @@ final class SelectionView: FlippedView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
-        let visible = mouse != nil && anchor == nil
+        let visible = acceptsSelection && mouse != nil && anchor == nil
         for line in crosshairLayers { line.isHidden = !visible }
         guard visible, let mouse else { return }
         let backingScale = window?.backingScaleFactor ?? 1
@@ -425,7 +455,7 @@ final class SelectionView: FlippedView {
     // MARK: 크기 라벨
 
     private func sizeLabelText() -> String {
-        SizeLabel.text(pixelSize: selection?.size ?? .zero, scale: scale)
+        SizeLabel.text(pixelSize: selection?.size ?? .zero, scale: 1)
     }
 
     private func sizeLabelRect(for rect: CGRect) -> NSRect {
@@ -439,7 +469,7 @@ final class SelectionView: FlippedView {
     // MARK: 확대경
 
     private func updateLoupe() {
-        guard let mouse else { loupeState = nil; return }
+        guard let mouse, shot != nil else { loupeState = nil; return }
         let info = loupeInfo(at: mouse)
         loupeState = LoupeState(pixel: centerPixel(at: mouse), info: info,
                                 frame: loupeFrame(at: mouse, info: info))
@@ -452,6 +482,7 @@ final class SelectionView: FlippedView {
     }
 
     private func sampleColor(at pixel: CGPoint) -> RGBAColor? {
+        guard let shot else { return nil }
         if sampledPixel == pixel { return sampledColor }
         let started = profile.start()
         defer { profile.end("color.sample", since: started) }

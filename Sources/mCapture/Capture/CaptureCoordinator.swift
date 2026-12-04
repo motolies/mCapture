@@ -18,10 +18,10 @@ final class CaptureCoordinator {
         self.exporter = exporter
     }
 
-    /// 모든 디스플레이를 멈춘 상태로 보여주고 영역을 고른다
+    /// 선택 화면부터 표시하고 백그라운드에서 준비한 이미지로 영역 캡처를 완성한다.
     func captureArea() {
         run {
-            guard let result = try await self.select(opensEditor: self.preferences.afterCaptureOpenEditor) else { return }
+            guard let result = try await self.select(opensEditor: self.preferences.afterCaptureOpenEditor, immediate: true) else { return }
             try await self.deliver(result)
         }
     }
@@ -107,14 +107,28 @@ final class CaptureCoordinator {
     /// 모든 디스플레이를 멈춘 화면 위에서 고르게 한다. 확대경 색상(Tab, 색 모드 클릭)은 여기서 복사하고 nil을 돌려준다
     /// 결과로 에디터를 열지 않으면 캡처 전에 쓰던 앱으로 포커스를 돌려준다
     /// windowMode면 멈춘 화면과 같은 순간의 창 목록으로 창을 고르게 하고, colorMode면 클릭으로 색을 고르게 한다
-    private func select(opensEditor: Bool, windowMode: Bool = false, colorMode: Bool = false) async throws -> SelectionResult? {
+    /// immediate면 이미지를 기다리는 동안에도 영역 선택과 취소를 허용한다.
+    private func select(opensEditor: Bool, windowMode: Bool = false, colorMode: Bool = false, immediate: Bool = false) async throws -> SelectionResult? {
         let started = ContinuousClock.now
         let previousApp = NSWorkspace.shared.frontmostApplication
         let includeAppWindows = preferences.includeAppWindows
         let windows = windowMode ? WindowList.onScreen(includeAppWindows: includeAppWindows) : []
-        let shots = try await ScreenCapturer.capture(includeAppWindows: includeAppWindows)
-        let overlay = SelectionOverlayController(shots: shots, windows: windows, pickingColor: colorMode)
-        var result = await overlay.run(startedAt: started)
+        var result: SelectionResult?
+        do {
+            if immediate {
+                let overlay = SelectionOverlayController(screens: NSScreen.screens)
+                result = try await overlay.runImmediate(includeAppWindows: includeAppWindows, startedAt: started)
+            } else {
+                let shots = try await ScreenCapturer.capture(includeAppWindows: includeAppWindows)
+                let overlay = SelectionOverlayController(shots: shots, windows: windows, pickingColor: colorMode)
+                result = try await overlay.run(startedAt: started)
+            }
+        } catch {
+            if previousApp?.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+                previousApp?.activate(options: [])
+            }
+            throw error
+        }
         if case .window(let id) = result?.pick {
             result?.appName = windows.first { $0.id == id }?.ownerName
         } else {
@@ -143,6 +157,8 @@ final class CaptureCoordinator {
         Task {
             do {
                 try await body()
+            } catch is CancellationError {
+                // 취소된 캡처는 오류 알림 없이 종료한다.
             } catch {
                 Log.capture.error("캡처 실패: \(error.localizedDescription, privacy: .public)")
                 ToastPanel.show("캡처 실패: \(error.localizedDescription)", systemImage: "xmark.octagon.fill")

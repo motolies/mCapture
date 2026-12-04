@@ -77,7 +77,9 @@ p12 파일과 암호는 컴퓨터 밖(암호 관리자 등)에 따로 보관한�
 
 ### 버전
 
-버전을 올릴 때는 `Resources/Info.plist`의 `CFBundleShortVersionString`을 변경하고, master 브랜치에 tag를 추가한다.
+버전을 올릴 때는 `Resources/Info.plist`의 `CFBundleShortVersionString`을 변경하고, 해당 작업 커밋에 `git commit --amend`로 포함합니다. 버전 변경만을 위한 별도 커밋은 만들지 않습니다.
+
+버전을 올릴 때는 amend를 마친 최종 `master` 커밋에 Git 버전 태그도 반드시 추가합니다(예: `git tag 0.6.12`). 이후 해당 태그가 가리키는 커밋 기준으로 릴리즈 빌드합니다.
 
 ## 문서
 - [사용 설명서](claudedocs/USAGE.md) — 기능별 사용법과 단축키

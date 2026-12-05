@@ -6,6 +6,144 @@ import MCaptureCore
 @Suite(.serialized)
 @MainActor
 struct SelectionOverlayControllerTests {
+    /// 화면 ID와 프레임은 유지한 채 Space 소속만 잃은 실제 실패 상태를 재현한다.
+    private final class SpaceTestPanel: OverlayPanel {
+        var hasActiveSpace = true
+        override var isOnActiveSpace: Bool { hasActiveSpace }
+    }
+
+    /// 숨겨진 캐시 창이 Space 소속을 잃으면 준비·대여 시 모두 새 창으로 교체한다.
+    @Test(arguments: [false, true])
+    func cachedPanelWithoutActiveSpaceIsReplaced(prepareFirst: Bool) throws {
+        _ = NSApplication.shared
+        let screen = try #require(NSScreen.screens.first)
+        SelectionOverlayController.takePanel(for: screen).close()
+        let stale = SpaceTestPanel(frame: screen.frame)
+        SelectionOverlayController.recycle(stale, for: screen)
+        stale.hasActiveSpace = false
+
+        if prepareFirst { SelectionOverlayController.prepare() }
+        let replacement = SelectionOverlayController.takePanel(for: screen)
+        defer { SelectionOverlayController.recycle(replacement, for: screen) }
+        #expect(replacement !== stale)
+        #expect(replacement.isOnActiveSpace)
+        #expect(replacement.frame == screen.frame)
+    }
+
+    /// 표시 도중 Space 소속을 잃은 창은 종료 시 캐시에 돌아가지 않는다.
+    @Test func panelWithoutActiveSpaceIsNotRecycled() throws {
+        _ = NSApplication.shared
+        let screen = try #require(NSScreen.screens.first)
+        SelectionOverlayController.takePanel(for: screen).close()
+        let stale = SpaceTestPanel(frame: screen.frame)
+        stale.hasActiveSpace = false
+        SelectionOverlayController.recycle(stale, for: screen)
+
+        let replacement = SelectionOverlayController.takePanel(for: screen)
+        defer { SelectionOverlayController.recycle(replacement, for: screen) }
+        #expect(replacement !== stale)
+        #expect(replacement.isOnActiveSpace)
+    }
+
+    /// 환경 변경 당시 대여 중인 창도 같은 화면으로 돌아왔다는 이유로 다시 저장하지 않는다.
+    @Test func invalidationRejectsCheckedOutPanelsAndReplacesCachedPanels() throws {
+        _ = NSApplication.shared
+        let screen = try #require(NSScreen.screens.first)
+        let checkedOut = SelectionOverlayController.takePanel(for: screen)
+        SelectionOverlayController.prepare()
+        let oldIDs = SelectionOverlayController.preparedWindowIDs
+
+        SelectionOverlayController.invalidatePreparedPanels()
+        #expect(SelectionOverlayController.preparedWindowIDs.isEmpty)
+        SelectionOverlayController.recycle(checkedOut, for: screen)
+        #expect(SelectionOverlayController.preparedWindowIDs.isEmpty)
+        SelectionOverlayController.prepare()
+        #expect(SelectionOverlayController.preparedWindowIDs.isDisjoint(with: oldIDs))
+        let replacement = SelectionOverlayController.takePanel(for: screen)
+        #expect(replacement !== checkedOut)
+        SelectionOverlayController.recycle(replacement, for: screen)
+    }
+
+    /// 화면·Space·복귀 이벤트가 캐시를 무효화하면 이미지 응답을 기다리지 않고 모든 창을 닫는다.
+    @Test func invalidationCancelsSelectionBeforeLateCaptureReturns() async throws {
+        let (screen, shot, panel) = try fixture()
+        let gate = CaptureGate()
+        let invalidate = Task { @MainActor in
+            try await waitForCapture(gate)
+            (panel.contentView as? SelectionView)?.onFinish?(.display)
+            SelectionOverlayController.invalidatePreparedPanels()
+        }
+        let result = try await SelectionOverlayController(screens: [screen]).run(
+            startedAt: .now, capture: { await gate.wait(); return [shot] }
+        )
+        try await invalidate.value
+        #expect(result == nil && !panel.isVisible)
+        #expect(SelectionOverlayController.preparedWindowIDs.isEmpty)
+        #expect(gate.waiting)
+        gate.release()
+    }
+
+    /// 실제 연결된 모든 화면의 표시 상태와 화면별 선택 결과를 WindowServer까지 확인한다.
+    @Test func everyConnectedDisplayPresentsAndSelectsItsOwnImage() async throws {
+        _ = NSApplication.shared
+        let screens = NSScreen.screens
+        #expect(!screens.isEmpty)
+        let shots = try screens.map { screen in
+            let width = 800
+            let height = Int(CGFloat(width) * screen.frame.height / screen.frame.width)
+            let context = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            return ScreenShot(screen: screen, image: try #require(context.makeImage()))
+        }
+        for index in screens.indices {
+            let panels = screens.map { SelectionOverlayController.takePanel(for: $0) }
+            for (panel, screen) in zip(panels, screens) { SelectionOverlayController.recycle(panel, for: screen) }
+            let gate = CaptureGate()
+            let interaction = Task { @MainActor in
+                defer { gate.release(); (panels[index].contentView as? SelectionView)?.onCancel?() }
+                try await waitForCapture(gate)
+                let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
+                let visibleIDs = Set(windows.compactMap { $0[kCGWindowNumber as String] as? Int })
+                for (panel, screen) in zip(panels, screens) {
+                    #expect(panel.frame == screen.frame)
+                    #expect(panel.isVisible && panel.isOnActiveSpace)
+                    #expect(visibleIDs.contains(panel.windowNumber))
+                }
+                let panel = panels[index]
+                let view = try #require(panel.contentView as? SelectionView)
+                for (type, point) in [
+                    (NSEvent.EventType.leftMouseDown, CGPoint(x: 10, y: screens[index].frame.height - 20)),
+                    (.leftMouseDragged, CGPoint(x: 110, y: screens[index].frame.height - 100)),
+                    (.leftMouseUp, CGPoint(x: 110, y: screens[index].frame.height - 100))
+                ] {
+                    let event = try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                        timestamp: 0, windowNumber: panel.windowNumber, context: nil,
+                        eventNumber: 1, clickCount: 1, pressure: 1))
+                    switch type {
+                    case .leftMouseDown: view.mouseDown(with: event)
+                    case .leftMouseDragged: view.mouseDragged(with: event)
+                    default: view.mouseUp(with: event)
+                    }
+                }
+                gate.release()
+                try await waitForClosure(panel)
+            }
+            let result = try await SelectionOverlayController(screens: screens).run(
+                startedAt: .now, capture: { await gate.wait(); return shots }
+            )
+            try await interaction.value
+            #expect(result?.shot.screen.displayID == screens[index].displayID)
+            #expect(result?.shot.image === shots[index].image)
+            let rect = try #require(result?.rect)
+            #expect(rect.minX == (10 * shots[index].scale).rounded())
+            #expect(rect.maxX == (110 * shots[index].scale).rounded())
+            #expect(rect.minY == (20 * shots[index].scale).rounded())
+            #expect(rect.maxY == (100 * shots[index].scale).rounded())
+            #expect(panels.allSatisfy { !$0.isVisible && $0.contentView == nil })
+        }
+    }
+
     /// 사용한 창을 돌려놓으면 이미지 뷰·입력 대상 없이 같은 빈 창을 다시 받는다.
     @Test func recycledPanelReleasesContentAndCanBeReused() throws {
         _ = NSApplication.shared

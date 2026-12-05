@@ -54,6 +54,8 @@ struct SelectionResult {
 @MainActor
 final class SelectionOverlayController {
     private static var preparedPanels: [CGDirectDisplayID: OverlayPanel] = [:]
+    fileprivate static var panelGeneration = UUID()
+    private static let cacheInvalidated = Notification.Name("mcaptureOverlayCacheInvalidated")
     private let screens: [NSScreen]
     private var shots: [ScreenShot]
     /// 창 모드의 후보 창 (앞에서 뒤 순서). 비어 있으면 영역 모드
@@ -68,7 +70,8 @@ final class SelectionOverlayController {
     private var captureTask: Task<Void, Never>?
     private var session: UUID?
     private var screenObserver: NSObjectProtocol?
-    private var reportedFirstDraw = false
+    private var cacheObserver: NSObjectProtocol?
+    private var visibilityObserver: NSObjectProtocol?
 
     init(shots: [ScreenShot], windows: [WindowTarget] = [], pickingColor: Bool = false) {
         self.screens = shots.map(\.screen)
@@ -90,14 +93,35 @@ final class SelectionOverlayController {
         Set(preparedPanels.values.map { CGWindowID($0.windowNumber) })
     }
 
+    /// 환경 변경 전에 대여한 창도 돌아오지 못하게 세대를 바꾸고 진행 중 선택을 취소한다.
+    static func invalidatePreparedPanels(reason: String = "explicit") {
+        panelGeneration = UUID()
+        let discarded = preparedPanels.values
+        preparedPanels.removeAll()
+        Log.capture.info("선택 창 캐시 무효화 reason=\(reason, privacy: .public) panels=\(discarded.count) generation=\(panelGeneration.uuidString, privacy: .public)")
+        discarded.forEach { $0.close() }
+        NotificationCenter.default.post(name: cacheInvalidated, object: nil)
+    }
+
+    /// 숨겨진 창도 현재 Space에 표시할 수 있어야 같은 화면에서 재사용한다.
+    private static func canReuse(_ panel: OverlayPanel, on screen: NSScreen) -> Bool {
+        panel.generation == panelGeneration && panel.frame == screen.frame && panel.isOnActiveSpace
+    }
+
     /// 숨겨진 빈 창만 미리 만든다. 화면 이미지와 선택 상태는 캡처할 때마다 새로 준비한다.
     static func prepare() {
         let screens = NSScreen.screens
-        let displayIDs = Set(screens.compactMap(\.displayID))
-        preparedPanels = preparedPanels.filter { displayIDs.contains($0.key) }
+        for (id, panel) in preparedPanels {
+            guard let screen = screens.first(where: { $0.displayID == id }), canReuse(panel, on: screen) else {
+                preparedPanels.removeValue(forKey: id)
+                Log.capture.notice("준비 중 선택 창 폐기 display=\(id) window=\(panel.windowNumber) activeSpace=\(panel.isOnActiveSpace)")
+                panel.close()
+                continue
+            }
+        }
         for screen in screens {
             guard let id = screen.displayID else { continue }
-            if preparedPanels[id]?.frame != screen.frame {
+            if preparedPanels[id] == nil {
                 preparedPanels[id] = OverlayPanel(frame: screen.frame)
             }
         }
@@ -105,8 +129,13 @@ final class SelectionOverlayController {
 
     /// 사용 중인 창은 캐시에서 꺼내 다른 선택 흐름과 공유하지 않는다.
     static func takePanel(for screen: NSScreen) -> OverlayPanel {
-        if let id = screen.displayID, let panel = preparedPanels.removeValue(forKey: id), panel.frame == screen.frame {
-            return panel
+        if let id = screen.displayID, let panel = preparedPanels.removeValue(forKey: id) {
+            if canReuse(panel, on: screen) {
+                panel.reused = true
+                return panel
+            }
+            Log.capture.notice("선택 창 폐기 display=\(id) window=\(panel.windowNumber) activeSpace=\(panel.isOnActiveSpace) generationMatches=\(panel.generation == panelGeneration)")
+            panel.close()
         }
         return OverlayPanel(frame: screen.frame)
     }
@@ -120,13 +149,17 @@ final class SelectionOverlayController {
         panel.backgroundColor = .black
         guard let id = screen.displayID,
               let current = NSScreen.screens.first(where: { $0.displayID == id }),
-              current.frame == panel.frame,
-              preparedPanels[id] == nil else { return }
+              canReuse(panel, on: current),
+              preparedPanels[id] == nil else {
+            panel.close()
+            return
+        }
         preparedPanels[id] = panel
     }
 
     /// 현재 패널을 제외하는 필터가 준비됐을 때만 선택 화면부터 띄운다.
     func runImmediate(includeAppWindows: Bool, startedAt: ContinuousClock.Instant) async throws -> SelectionResult? {
+        let generation = Self.panelGeneration
         panels = screens.map(Self.takePanel)
         let ids = Set(panels.map { CGWindowID($0.windowNumber) })
         if let request = ScreenCapturer.preparedOverlayCapture(
@@ -138,6 +171,7 @@ final class SelectionOverlayController {
         recyclePanels()
         ScreenCapturer.prepare(excludingWindowIDs: Self.preparedWindowIDs)
         shots = try await ScreenCapturer.capture(screens: screens, includeAppWindows: includeAppWindows)
+        guard generation == Self.panelGeneration else { throw CancellationError() }
         return try await run(startedAt: startedAt)
     }
 
@@ -149,7 +183,6 @@ final class SelectionOverlayController {
         guard !screens.isEmpty else { throw CaptureError.noDisplay }
         defer { if !panels.isEmpty { recyclePanels() } }
         pending = nil
-        reportedFirstDraw = false
         if capture != nil { shots.removeAll() }
         let picked = try await withTaskCancellationHandler {
             try Task.checkCancellation()
@@ -161,6 +194,21 @@ final class SelectionOverlayController {
                     forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
                 ) { [weak self] _ in
                     MainActor.assumeIsolated { self?.finish(nil) }
+                }
+                cacheObserver = NotificationCenter.default.addObserver(
+                    forName: Self.cacheInvalidated, object: nil, queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.finish(nil) }
+                }
+                visibilityObserver = NotificationCenter.default.addObserver(
+                    forName: NSWindow.didChangeOcclusionStateNotification, object: nil, queue: .main
+                ) { [weak self] notification in
+                    guard let panel = notification.object as? OverlayPanel else { return }
+                    MainActor.assumeIsolated {
+                        guard let self,
+                              self.panels.contains(where: { $0 === panel }) else { return }
+                        self.logPresentation(phase: "visibility", only: panel)
+                    }
                 }
                 present(startedAt: startedAt, awaitingImage: capture != nil)
                 Log.capture.info("오버레이 표시 요청까지 \((ContinuousClock.now - startedAt).milliseconds, format: .fixed(precision: 1))ms, 즉시 선택 \(capture != nil)")
@@ -231,10 +279,9 @@ final class SelectionOverlayController {
             view.onFinish = { [weak self] intent in
                 self?.commit(index: index, intent: intent)
             }
-            view.onFirstDraw = { [weak self] in
-                guard let self, !reportedFirstDraw else { return }
-                reportedFirstDraw = true
-                Log.capture.info("선택 화면 첫 그리기까지 \((ContinuousClock.now - startedAt).milliseconds, format: .fixed(precision: 1))ms (화면 출력 시점 아님)")
+            view.onFirstDraw = { [weak self, weak panel] in
+                guard let self, let panel, let session else { return }
+                Log.capture.info("선택 화면 첫 그리기까지 \((ContinuousClock.now - startedAt).milliseconds, format: .fixed(precision: 1))ms session=\(session.uuidString, privacy: .public) display=\(screen.displayID ?? 0) window=\(panel.windowNumber) (화면 출력 시점 아님)")
             }
             view.onCancel = { [weak self] in
                 self?.finish(nil)
@@ -261,6 +308,20 @@ final class SelectionOverlayController {
             keyPanel.makeFirstResponder(view)
         }
         NSCursor.crosshair.set()
+        logPresentation(phase: awaitingImage ? "immediate" : "prepared")
+    }
+
+    /// 그리기 요청과 실제 표시를 구분하도록 세션·화면·Space·WindowServer 상태를 함께 기록한다.
+    private func logPresentation(phase: String, only selectedPanel: OverlayPanel? = nil) {
+        guard let session else { return }
+        let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]]
+        let visibleIDs = windows.map { Set($0.compactMap { $0[kCGWindowNumber as String] as? Int }) }
+        let mouse = NSEvent.mouseLocation
+        for (screen, panel) in zip(screens, panels) where selectedPanel == nil || selectedPanel === panel {
+            let onScreen = visibleIDs.map { String($0.contains(panel.windowNumber)) } ?? "unknown"
+            let message = "overlay session=\(session) phase=\(phase) display=\(screen.displayID ?? 0) window=\(panel.windowNumber) reused=\(panel.reused) frame=\(panel.frame) activeSpace=\(panel.isOnActiveSpace) visible=\(panel.isVisible) occluded=\(!panel.occlusionState.contains(.visible)) windowServer=\(onScreen) pointerInside=\(NSMouseInRect(mouse, panel.frame, false)) key=\(panel.isKeyWindow)"
+            Log.capture.info("\(message, privacy: .public)")
+        }
     }
 
     // 이 화면에 걸친 창을 화면 오버레이의 뷰 좌표(왼쪽 위 원점)로 바꾼다
@@ -290,6 +351,10 @@ final class SelectionOverlayController {
         captureTask = nil
         if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
         screenObserver = nil
+        if let cacheObserver { NotificationCenter.default.removeObserver(cacheObserver) }
+        cacheObserver = nil
+        if let visibilityObserver { NotificationCenter.default.removeObserver(visibilityObserver) }
+        visibilityObserver = nil
         views.forEach { $0.finishPresentation() }
         recyclePanels()
         views.removeAll()
@@ -301,7 +366,10 @@ final class SelectionOverlayController {
 }
 
 /// 메뉴바·Dock 위까지 덮는 테두리 없는 창
-final class OverlayPanel: NSPanel {
+class OverlayPanel: NSPanel {
+    fileprivate let generation = SelectionOverlayController.panelGeneration
+    fileprivate var reused = false
+
     init(frame: NSRect) {
         super.init(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]

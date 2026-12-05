@@ -32,6 +32,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(refreshCapturePreparation), name: NSWorkspace.didWakeNotification, object: nil
         )
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(refreshCapturePreparation), name: NSWorkspace.activeSpaceDidChangeNotification, object: nil
+        )
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(invalidateCapturePreparation), name: NSWorkspace.willSleepNotification, object: nil
+        )
 
         hotKeys.onAction = { [weak self] action in self?.perform(action.appAction) }
         hotKeys.install()
@@ -65,15 +71,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidChangeScreenParameters(_ notification: Notification) {
-        refreshCapturePreparation()
+        refreshCapturePreparation(notification)
         // 디스플레이가 연결됐을 수 있다. 자동 복구가 켜져 있으면 인식 실패한 연결을 찾아 복구한다
         DisplayRecovery.scheduleAutomaticCheck()
     }
 
-    @objc private func refreshCapturePreparation() {
-        ScreenCapturer.invalidate()
+    /// 화면 ID와 배치가 같아도 Space 소속을 잃을 수 있으므로 복귀 시 창을 다시 만든다.
+    @objc private func refreshCapturePreparation(_ notification: Notification) {
+        invalidateCapturePreparation(notification)
         SelectionOverlayController.prepare()
         ScreenCapturer.prepare(excludingWindowIDs: SelectionOverlayController.preparedWindowIDs)
+    }
+
+    /// 진행 중 캡처를 취소하고 이전 화면 환경의 창·필터를 함께 폐기한다.
+    @objc private func invalidateCapturePreparation(_ notification: Notification) {
+        ScreenCapturer.invalidate()
+        SelectionOverlayController.invalidatePreparedPanels(reason: notification.name.rawValue)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

@@ -173,7 +173,7 @@ prepare() {
     identities="$(security find-identity -v -p codesigning 2>/dev/null || true)"
     if ! grep -qF "$SIGN_SHA1" <<<"$identities"; then
         echo "❌ 서명 인증서($SIGN_SHA1)를 쓸 수 없어 리허설을 준비하지 않습니다." >&2
-        echo "   npm run signing:import -- --bundle signing/motolies-apps 로 인증서를 가져온 뒤 다시 시도하세요." >&2
+        echo "   npm run signing:import -- --bundle ~/.ssh/motolies-apps 로 인증서를 가져온 뒤 다시 시도하세요." >&2
         exit 1
     fi
 

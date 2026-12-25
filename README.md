@@ -34,8 +34,8 @@
 ## 시작하기
 
 ```bash
-npm run signing:import -- --bundle signing/motolies-apps   # Mac마다 1회: 백업해 둔 서명 인증서 가져오기
-./scripts/build-app.sh                                     # build/mCapture-dev.app 생성 (개발 빌드)
+npm run signing:import -- --bundle ~/.ssh/motolies-apps   # Mac마다 1회: 백업해 둔 서명 인증서 가져오기
+./scripts/build-app.sh                                    # build/mCapture-dev.app 생성 (개발 빌드)
 open build/mCapture-dev.app
 ```
 
@@ -103,13 +103,13 @@ npm run release:publish
 배포를 시작한 뒤에는 서명 인증서를 바꾸지 않는다. 화면 기록 같은 권한은 인증서 지문에 묶여 있어서, 인증서가 바뀌면 받는 사람 모두 권한을 다시 허용해야 한다. 여러 앱이 함께 쓰는 통일 인증서 `motolies`로 서명하며, 지문은 `packaging/signing-identity.json`에 있다. 배포하는 컴퓨터는 모두 이 인증서를 가져와 쓰고, 이 저장소에서 새 인증서를 만들지 않는다.
 
 ```bash
-npm run signing:status                                            # 인증서 상태 확인 (ready면 정상)
-npm run signing:import -- --bundle signing/motolies-apps          # 다른 컴퓨터에 백업 묶음 가져오기
-npm run signing:export                                            # 인증서 + 개인 키를 새 백업 묶음으로 저장 (signing/, git 제외)
-npm run signing:verify-backup -- --bundle signing/motolies-apps   # 백업 묶음으로 복원·서명이 되는지 확인
+npm run signing:status                                           # 인증서 상태 확인 (ready면 정상)
+npm run signing:import -- --bundle ~/.ssh/motolies-apps          # 다른 컴퓨터에 백업 묶음 가져오기
+npm run signing:export                                           # 인증서 + 개인 키를 새 백업 묶음으로 저장 (signing/, git 제외)
+npm run signing:verify-backup -- --bundle ~/.ssh/motolies-apps   # 백업 묶음으로 복원·서명이 되는지 확인
 ```
 
-백업 묶음에는 개인 키와 암호가 함께 들어 있으므로 저장소 밖의 안전한 곳에도 따로 보관한다. 다른 Mac에 가져오기·권한 다시 허용·문제 해결은 [서명 인증서 관리](claudedocs/서명-인증서-관리.md)에 있다.
+백업 묶음에는 개인 키와 암호가 함께 들어 있다. 여러 앱이 함께 쓰는 인증서라 한 저장소의 폴더에 두지 않고 저장소 밖 `~/.ssh/motolies-apps/`에 보관한다. `signing:export`가 `signing/`에 만든 새 묶음도 그 위치로 옮긴다. 다른 Mac에 가져오기·권한 다시 허용·문제 해결은 [서명 인증서 관리](claudedocs/서명-인증서-관리.md)에 있다.
 
 ### 버전
 

@@ -604,7 +604,7 @@ DMG로 설치한 mCapture를 상주시킨 채 개발 빌드를 함께 띄워 시
 화면 기록 권한(TCC)은 앱의 코드 서명에 묶인다. 임시 서명(`codesign -s -`)은 빌드할 때마다 서명이 바뀌어 **매번 권한을 다시 허용**해야 한다.
 
 ```bash
-npm run signing:import -- --bundle signing/motolies-apps   # Mac마다 1회: 통일 인증서를 로그인 키체인에 가져오기
+npm run signing:import -- --bundle ~/.ssh/motolies-apps   # Mac마다 1회: 통일 인증서를 로그인 키체인에 가져오기
 npm run signing:status                                     # ready인지 확인
 ```
 

@@ -65,7 +65,7 @@ fi
 # 배포본은 임시 서명으로 만들지 않는다. 서명 안 된 앱이 남지 않도록 빌드하기 전에 멈춘다
 if [ "$VARIANT" = production ] && [ "$HAS_IDENTITY" = 0 ]; then
     echo "❌ 서명 인증서($SIGN_SHA1)를 쓸 수 없어 배포용 앱을 만들지 않습니다." >&2
-    echo "   npm run signing:import -- --bundle signing/motolies-apps 로 인증서를 가져온 뒤 다시 시도하세요." >&2
+    echo "   npm run signing:import -- --bundle ~/.ssh/motolies-apps 로 인증서를 가져온 뒤 다시 시도하세요." >&2
     exit 1
 fi
 
@@ -114,7 +114,7 @@ if [ "$HAS_IDENTITY" = 1 ]; then
 else
     codesign --force --sign - --identifier "$BUNDLE_ID" "$APP"
     echo "⚠️  서명 인증서($SIGN_SHA1)를 쓸 수 없어 임시 서명했습니다. 재빌드마다 화면 기록 권한을 다시 허용해야 합니다."
-    echo "    npm run signing:import -- --bundle signing/motolies-apps 로 인증서를 가져오세요."
+    echo "    npm run signing:import -- --bundle ~/.ssh/motolies-apps 로 인증서를 가져오세요."
 fi
 
 echo "📦 $APP ($VARIANT, $CONFIG)"

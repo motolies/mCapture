@@ -188,6 +188,8 @@ cap/
 ├── scripts/
 │   ├── build-app.sh             # swift build → build/mCapture-dev.app(기본) 또는 mCapture.app 조립 → 서명
 │   ├── make-dmg.sh              # 배포용 DMG (production 변형 release 빌드)
+│   ├── release.mjs              # 릴리스: 버전 준비·태그·검사·release/<태그>/ 패키징·GitHub 게시 (npm run release:*)
+│   ├── __tests__/               # 릴리스 스크립트 테스트 (npm run test:release)
 │   ├── test.sh                  # 단위 테스트 (플러그인 경로 보정)
 │   ├── make-icon.swift          # 앱 아이콘 생성 (swift scripts/make-icon.swift)
 │   ├── signing-identity.swift   # 통일 서명 인증서 상태 확인·가져오기·백업·백업 검증 (npm run signing:*)

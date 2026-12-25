@@ -27,7 +27,8 @@
 |---|---|
 | macOS | 15 이상 |
 | Swift | 6.0 이상 (Command Line Tools로 충분, Xcode 불필요) |
-| Node.js | 서명 도구의 `npm run` 명령과 `npm run test:signing` 실행용. 의존성이 없어 `npm install`은 필요 없음 (24.14.1에서 확인) |
+| Node.js | 서명 도구와 릴리스 스크립트의 `npm run` 명령, `npm run test:signing`·`npm run test:release` 실행용. 의존성이 없어 `npm install`은 필요 없음 (24.14.1에서 확인) |
+| GitHub CLI (`gh`) | `npm run release:publish`로 게시할 때만 필요. `gh auth login`으로 로그인해 둔다 |
 
 ## 시작하기
 
@@ -61,11 +62,38 @@ swift run gesturelab          # 매직마우스 제스처 이벤트 출력 (--ra
 
 ## 배포
 
+버전을 올려 빌드·검증하고 GitHub Releases에 올리는 일은 `scripts/release.mjs`가 맡는다. Apple Silicon Mac의 `master` 브랜치에서 순서대로 실행한다.
+
 ```bash
-./scripts/make-dmg.sh   # build/mCapture-<버전>.dmg 생성
+# 1. 구현을 커밋한 뒤 버전을 올린다 (Resources/Info.plist의 버전만 바뀐다)
+npm run release:prepare 0.6.14
+git diff                              # 버전만 바뀌었는지 확인
+git add Resources/Info.plist
+git commit --amend --no-edit          # 아직 push하지 않은 커밋에만. 이미 push했으면 버전만 올린 별도 커밋
+
+# 2. 태그를 만들고 릴리스 폴더를 만든다 (여기까지는 원격을 바꾸지 않는다)
+npm run release:tag                   # HEAD에 annotated tag 생성. push하지 않음
+npm run release:check                 # 작업 트리·태그·서명 인증서 확인
+npm run release:macos                 # 빌드 → 앱·DMG 검증 → release/<태그>/
+
+# 3. 게시한다
+npm run release:publish -- --dry-run  # 할 일만 확인 (아무것도 바꾸지 않음)
+npm run release:publish
 ```
 
-배포용 번들 ID(`com.motolies.mcapture`)로 release 빌드한 앱, Applications 바로가기, [설치 안내](docs/설치-안내.md)를 DMG 하나로 묶는다. Apple 공증 없이 배포하므로 받는 사람은 설치 안내의 첫 실행 절차를 거친다. 버전은 `Resources/Info.plist`의 `CFBundleShortVersionString`을 올려서 바꾼다.
+`release:publish`는 `master`와 태그 push, 초안 만들기, 파일 업로드, 올라간 파일 대조, 게시, 받는 쪽 다운로드 확인을 한 번에 한다. 중간에 실패하면 같은 명령을 다시 실행한다. 원격 상태를 읽어 끝난 일은 건너뛰고 이어진다. 원격이 로컬과 어긋나면 고치지 않고 멈춘다.
+
+결과 폴더 `release/<태그>/`(git 제외)의 구성:
+
+| 파일 | 내용 | 게시 |
+|---|---|---|
+| `mCapture-<버전>.dmg` | 앱, Applications 바로가기, [설치 안내](docs/설치-안내.md) | O |
+| `manifest.json` | 버전·커밋·서명 인증서 지문·실행 파일과 DMG의 해시 | O |
+| `SHA256SUMS` | 위 파일과 앱 실행 파일의 SHA-256 | O |
+| `mCapture.app` | 검증한 앱의 사본 | X |
+| `published.json` | 게시와 다운로드 확인까지 끝난 뒤 남기는 기록 | X |
+
+`./scripts/make-dmg.sh`를 직접 실행하면 릴리스 검증을 거치지 않은 `build/mCapture-<버전>.dmg`만 나온다. Apple 공증 없이 배포하므로 받는 사람은 설치 안내의 첫 실행 절차를 거친다.
 
 배포를 시작한 뒤에는 서명 인증서를 바꾸지 않는다. 화면 기록 같은 권한은 인증서 지문에 묶여 있어서, 인증서가 바뀌면 받는 사람 모두 권한을 다시 허용해야 한다. 여러 앱이 함께 쓰는 통일 인증서 `motolies`로 서명하며, 지문은 `packaging/signing-identity.json`에 있다. 배포하는 컴퓨터는 모두 이 인증서를 가져와 쓰고, 이 저장소에서 새 인증서를 만들지 않는다.
 
@@ -80,9 +108,10 @@ npm run signing:verify-backup -- --bundle signing/motolies-apps   # 백업 묶�
 
 ### 버전
 
-버전을 올릴 때는 `Resources/Info.plist`의 `CFBundleShortVersionString`을 변경하고, 해당 작업 커밋에 `git commit --amend`로 포함합니다. 버전 변경만을 위한 별도 커밋은 만들지 않습니다.
-
-버전을 올릴 때는 amend를 마친 최종 `master` 커밋에 Git 버전 태그도 반드시 추가합니다(예: `git tag 0.6.12`). 이후 해당 태그가 가리키는 커밋 기준으로 릴리즈 빌드합니다.
+- 버전은 `Resources/Info.plist`의 `CFBundleShortVersionString`에만 적고 `npm run release:prepare X.Y.Z`로 올린다.
+- 버전 변경은 아직 push하지 않은 작업 커밋에 `git commit --amend`로 합친다. 합칠 커밋이 이미 push됐으면 버전만 올린 별도 커밋을 만든다.
+- 태그는 버전과 같은 이름(`v` 없음, 예: `0.6.14`)의 annotated tag다. amend를 마친 최종 `master` 커밋에 `npm run release:tag`로 만든다.
+- 게시한 버전 번호는 다시 만들지 않는다. 게시한 뒤 고칠 것이 있으면 다음 버전을 올린다.
 
 ## 문서
 - [사용 설명서](claudedocs/USAGE.md) — 기능별 사용법과 단축키

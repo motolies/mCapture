@@ -7,6 +7,12 @@
     "signing:export": "swift -suppress-warnings scripts/signing-identity.swift export",
     "signing:import": "swift -suppress-warnings scripts/signing-identity.swift import",
     "signing:verify-backup": "swift -suppress-warnings scripts/signing-identity.swift verify-backup",
-    "test:signing": "node --test scripts/signing-tests/signing.test.mjs"
+    "test:signing": "node --test scripts/signing-tests/signing.test.mjs",
+    "release:prepare": "node scripts/release.mjs prepare",
+    "release:tag": "node scripts/release.mjs tag",
+    "release:check": "node scripts/release.mjs check",
+    "release:macos": "node scripts/release.mjs macos",
+    "release:publish": "node scripts/release.mjs publish",
+    "test:release": "node --test scripts/__tests__/release.test.mjs"
   }
 }

@@ -20,8 +20,8 @@ MCAPTURE_VARIANT=production "$ROOT/scripts/build-app.sh" release
 SIGN_INFO="$(codesign -dvv "$APP" 2>&1)"
 if ! grep -q '^Authority=' <<<"$SIGN_INFO"; then
     echo "❌ 임시 서명으로 빌드되어 DMG를 만들지 않습니다." >&2
-    echo "   이전에 배포한 적이 있으면 ./scripts/import-signing-identity.sh 로 그때 쓴 서명 인증서를 복원하고," >&2
-    echo "   처음이면 ./scripts/create-signing-identity.sh 를 실행한 뒤 다시 시도하세요." >&2
+    echo "   npm run signing:import -- --bundle signing/motolies-apps 로 서명 인증서를 가져오고," >&2
+    echo "   npm run signing:status 가 ready인지 확인한 뒤 다시 시도하세요." >&2
     exit 1
 fi
 

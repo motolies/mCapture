@@ -11,7 +11,7 @@ set -euo pipefail
 CONFIG="${1:-debug}"
 VARIANT="${MCAPTURE_VARIANT:-dev}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-IDENTITY="${MCAPTURE_SIGN_IDENTITY:-mCapture}"
+PIN="$ROOT/packaging/signing-identity.json"
 PLIST_BUDDY=/usr/libexec/PlistBuddy
 
 # 변형별 값. Swift 쪽 AppVariant(Sources/MCaptureCore/Support/AppVariant.swift)와 같아야 한다
@@ -35,6 +35,29 @@ case "$VARIANT" in
         exit 1
         ;;
 esac
+
+# 여러 앱이 함께 쓰는 통일 인증서를 지문으로 고른다.
+# codesign --sign <이름>은 이름에 그 글자가 들어간 다른 인증서를 고를 수 있어 이름으로 서명하지 않는다
+if ! SIGN_SHA1="$(/usr/bin/plutil -extract sha1 raw -o - "$PIN")"; then
+    echo "❌ 서명 인증서 지문을 읽지 못했습니다: $PIN" >&2
+    exit 1
+fi
+
+# -v는 만료됐거나 신뢰하지 않는 인증서를 빼고 보여 준다.
+# pipefail에서 grep -q가 일찍 끝나면 security가 SIGPIPE로 실패할 수 있어 출력을 먼저 받아 둔다
+IDENTITIES="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+if grep -qF "$SIGN_SHA1" <<<"$IDENTITIES"; then
+    HAS_IDENTITY=1
+else
+    HAS_IDENTITY=0
+fi
+
+# 배포본은 임시 서명으로 만들지 않는다. 서명 안 된 앱이 남지 않도록 빌드하기 전에 멈춘다
+if [ "$VARIANT" = production ] && [ "$HAS_IDENTITY" = 0 ]; then
+    echo "❌ 서명 인증서($SIGN_SHA1)를 쓸 수 없어 배포용 앱을 만들지 않습니다." >&2
+    echo "   npm run signing:import -- --bundle signing/motolies-apps 로 인증서를 가져온 뒤 다시 시도하세요." >&2
+    exit 1
+fi
 
 cd "$ROOT"
 swift build -c "$CONFIG"
@@ -69,13 +92,13 @@ if COMMIT="$(git -C "$ROOT" rev-parse --short=7 HEAD 2>/dev/null)"; then
 fi
 
 # 같은 인증서로 서명해야 화면 기록 권한이 재빌드 후에도 유지된다
-if security find-identity -p codesigning 2>/dev/null | grep -q "\"$IDENTITY\""; then
-    codesign --force --sign "$IDENTITY" --identifier "$BUNDLE_ID" "$APP"
-    echo "✅ 서명: $IDENTITY"
+if [ "$HAS_IDENTITY" = 1 ]; then
+    codesign --force --sign "$SIGN_SHA1" --identifier "$BUNDLE_ID" "$APP"
+    echo "✅ 서명: $SIGN_SHA1"
 else
     codesign --force --sign - --identifier "$BUNDLE_ID" "$APP"
-    echo "⚠️  '$IDENTITY' 인증서가 없어 임시 서명했습니다. 재빌드마다 화면 기록 권한을 다시 허용해야 합니다."
-    echo "    ./scripts/create-signing-identity.sh 를 한 번 실행하세요."
+    echo "⚠️  서명 인증서($SIGN_SHA1)를 쓸 수 없어 임시 서명했습니다. 재빌드마다 화면 기록 권한을 다시 허용해야 합니다."
+    echo "    npm run signing:import -- --bundle signing/motolies-apps 로 인증서를 가져오세요."
 fi
 
 echo "📦 $APP ($VARIANT, $CONFIG)"

@@ -167,6 +167,7 @@ cap/
 │   │   ├── FileSearch/      # 파일 찾기: HangulText, SearchQuery, FilterToken(칩 분류), PathSelection(체크), DeletionGuard(보호 경로), DeletionPlan·DeletionExecutor(휴지통 이동·되돌리기), FileSizeCalculator, NameMatcher, FileIndex, ExclusionRules, FileIndexSnapshot, FileSearcher, FileTreeScanner(DirectoryReconciler 포함)
 │   │   ├── SystemMonitor/   # CPULoad(틱 → 사용률), MemoryUsage(앱·와이어드·압축·압력·스왑), UsageHistory, ProcessUsage(ps 파서·앱 단위 묶기), MonitorFormat(형식·임계값), CoreGridLayout(코어 링 열 수·크기)
 │   │   ├── Support/         # CancellationFlag(다른 스레드 작업 취소), History, FileNaming, HotKeySpec, KeyChord(보낼 키 조합·KeyModifiers), AppVariant(사용 중인 앱 / 개발 빌드 구분)
+│   │   ├── Update/          # 인앱 업데이트: SemanticVersion, UpdateManifest(안내 파일), UpdateDownloader(시간·크기 제한), BundleInstaller(서명 검증·번들 교체), CommandRunner, UpdateSigner(고정 지문), UpdateStatus(상태·켜짐 판정), UpdateError, AppUpdater(확인·설치)
 │   │   ├── Gesture/         # 입력 제스처: InputDevice(장치 종류·식별), TouchFrame, InputGesture(종류·이벤트), TouchGestureRecognizer(손가락 묶음 상태 기계·Profile), GesturePipeline(장치별 인식기·직렬 큐), InputSource(소스 계약), GestureSpec(트리거 조건), GestureBinding(조건=동작 한 줄·목록 매칭), TouchFrameLog(raw 로그 형식)
 │   │   └── Multitouch/      # 비공개 MultitouchSupport 어댑터: MultitouchAPI(dlopen), MultitouchDevice(+IORegistry 열거), MultitouchCallbackRouter(C 콜백 라우팅), MultitouchInputSource(InputSource 구현), MultitouchDeviceWatcher(IOKit 연결·해제 알림)
 │   ├── gesturelab/          # 제스처 진단 CLI (swift run gesturelab): 장치 표, --raw 기록, --replay 재생, --watch 연결 알림, 임계값 플래그. 앱 번들에 들어가지 않는다
@@ -177,6 +178,7 @@ cap/
 │       ├── Editor/          # EditorWindowController, CanvasView, EditorToolbar, EditorState, BlankCanvasWindowController(빈 캔버스)
 │       ├── Pin/             # PinPanel (화면에 고정)
 │       ├── Export/          # Exporter, ToastPanel
+│       ├── Update/          # UpdateController(확인·설치 흐름, 자동 확인 주기, 상태·문구), AppRelauncher(종료 뒤 다시 열기 도우미)
 │       ├── Settings/        # SettingsModel, 일반·캡처 탭 화면과 단축키 섹션(SettingsView), SettingsWindowController(툴바 탭·창 높이), KeyRecorder(단축키·보낼 키 공용 녹화)
 │       ├── FindFile/        # FindFileController, FindFilePanel, FilterChipView, DeletionCardView(확인 카드), DeletionBannerView(진행·결과), SearchFieldEditor, ResultRowViews, FileIndexer(actor), FileEventWatcher, FileAccessPermission, FindFileSettingsView(설정 탭)
 │       ├── Gesture/         # GestureService(바인딩 실행·지연 열기·재연결·녹음 핸들러), GestureSettingsView(설정 탭·편집기), KeySender(CGEvent 키 보내기), AccessibilityPermission
@@ -189,6 +191,7 @@ cap/
 │   ├── build-app.sh             # swift build → build/mCapture-dev.app(기본) 또는 mCapture.app 조립 → 서명
 │   ├── make-dmg.sh              # 배포용 DMG (production 변형 release 빌드)
 │   ├── release.mjs              # 릴리스: 버전 준비·태그·검사·release/<태그>/ 패키징·GitHub 게시 (npm run release:*)
+│   ├── update-rehearsal.sh      # 인앱 업데이트를 로컬 서버로 리허설할 번들·묶음 준비 (build/rehearsal/)
 │   ├── __tests__/               # 릴리스 스크립트 테스트 (npm run test:release)
 │   ├── test.sh                  # 단위 테스트 (플러그인 경로 보정)
 │   ├── make-icon.swift          # 앱 아이콘 생성 (swift scripts/make-icon.swift)
@@ -499,6 +502,7 @@ Esc는 고른 칩이 있으면 선택만 풀고, 없으면 창을 닫는다.
 | `monitorMemoryThreshold` | Int | `80` | 메모리 압력 임계값 % |
 | `gestureEnabled` | Bool | `true` | 매직마우스 제스처로 동작 실행. 끄면 장치를 닫는다 |
 | `gestureBindings` | [String] | `[]` | 제스처 바인딩 한 줄씩(아래 형식). 읽을 수 없는 줄은 버린다 |
+| `updateAutoCheck` | Bool | `true` | 새 버전 자동 확인. 확인 주기마다 읽으므로 바꾼 뒤 다시 시작할 필요가 없다. [인앱 업데이트](#인앱-업데이트)가 켜진 빌드에서만 쓴다 |
 | `NSStatusItem Visible monitor-cpu` 등 | Bool | - | macOS가 상태 항목 배치·숨김을 기억하는 키(`autosaveName` `monitor-cpu`·`monitor-memory`). 직접 고치지 않는다 |
 
 **파일명**: 설정의 형식(`fileNameTemplate`)으로 만든다. 기본은 `mCapture_2026-10-16_11-05-32.png`. `{app}`은 `CaptureDocument.sourceAppName`(창 캡처는 고른 창의 소유 앱, 그 밖에는 캡처 전 앞 앱)이다. 경로 구분자·제어문자는 `-`로 바꾸고 UTF-8 200바이트로 자른다. 같은 이름이 있으면 `_2`, `_3`을 붙인다.
@@ -609,6 +613,40 @@ npm run signing:status                                     # ready인지 확인
 - 2026-12-25까지는 앱 전용 인증서 `mCapture`로 서명했다(0.6.13 이하)
 - 인증서 정보, 다른 Mac에 가져오기, 백업, 권한 다시 허용은 [서명 인증서 관리](서명-인증서-관리.md)에 있다
 
+### 인앱 업데이트
+
+0.6.14부터 공식 릴리스 빌드는 새 버전을 스스로 확인해 받고, 검증한 뒤 설치된 번들을 바꿔 둔다. 실행 중인 앱은 그대로 돌고, 다시 시작하는 시점은 사용자가 고른다.
+
+**켜지는 조건** (`UpdateSource.select`, `UpdateActivation`)
+
+| 빌드 | 업데이터 |
+|---|---|
+| `Info.plist`의 `MCaptureUpdater`가 불리언 `true`가 아님 (개발 빌드, `make-dmg.sh` 직접 실행) | 꺼짐 |
+| 공식 빌드 + 번들 ID가 `com.motolies.mcapture` | 켜짐. 최신 릴리스의 고정 주소(`releases/latest/download/latest.json`)만 쓰고 환경 변수를 읽지 않는다 |
+| 공식 빌드 + 그 밖의 번들 ID | 환경 변수 `MCAPTURE_UPDATER_ENDPOINT`가 있을 때만 그 주소로 리허설. http도 허용 |
+
+앱 번들 밖에서 실행했거나 지금 버전을 `X.Y.Z`로 읽을 수 없으면 꺼진다. 꺼져 있으면 메뉴의 "업데이트 확인"과 설정의 업데이트 구역이 보이지 않는다.
+
+**검증**: 안내 파일(`latest.json`)과 그 안의 해시·크기는 인증하지 않는다. 일찍 실패하기 위한 값일 뿐이고, 신뢰는 받은 번들에 대한 아래 네 가지 검사에서만 나온다. 하나라도 어긋나면 설치된 번들을 건드리지 않는다.
+
+1. 묶음의 최상위에 설치된 번들과 같은 이름의 `.app` 폴더 하나만 있다
+2. `codesign`이 서명·식별자·인증서 SHA-1을 인정한다
+3. 꺼낸 서명 인증서의 SHA-256이 고정 값(`UpdateSigner.pinned`, `packaging/signing-identity.json`과 같음)과 같다
+4. 번들의 버전이 안내와 같고 지금 버전보다 높다
+
+**흐름** (`UpdateController`): 앱을 켜고 20초 뒤 한 번, 그 뒤 6시간마다 확인한다. 주기마다 `updateAutoCheck`를 읽어 꺼져 있으면 건너뛴다. 새 버전이 있으면 설치 폴더에 쓸 수 있는지 먼저 보고, 쓸 수 없으면 받지 않고 직접 설치를 안내한다. 확인·설치는 한 번에 하나만 돌고, 도는 중에 온 요청은 끝난 뒤 이어서 한 번 돈다. 자동 확인은 결과를 토스트로 알리지 않고, 수동 확인("업데이트 확인"·"지금 확인")만 알린다. 과정과 거부 이유는 로그 category `update`에 남는다.
+
+**화면**: 새 버전을 바꿔 두었거나 직접 설치해야 하면 메뉴바 아이콘에 점이 붙고 메뉴 맨 위에 안내 항목이 보인다. 이 동작들은 제스처·URL에 노출되는 `AppAction`에 넣지 않는다.
+
+**다시 시작** (`AppRelauncher`): 평소 종료와 같은 길(`applicationShouldTerminate`의 인덱스 저장)을 거치고, 종료가 확정된 뒤에 도우미(`/bin/sh`)를 띄운다. 도우미는 앱이 끝나기를 30초까지 기다렸다가 `open -n`으로 번들을 다시 연다. 실행 파일을 직접 실행하지 않는 것은 LaunchServices가 띄워야 앱의 책임 프로세스가 자기 자신이 되어 권한이 유지되기 때문이다. 처음 실행할 때 받은 인자는 그대로 넘기고 환경 변수는 넘기지 않는다.
+
+**리허설**: `./scripts/update-rehearsal.sh prepare`가 버전만 다른 리허설 번들 두 개와 안내 파일(정상·임시 서명·변조)을 `build/rehearsal/`에 만들고, 이어서 실행할 명령을 출력한다. `reset`은 설치 자리를 옛 버전으로 되돌리고 `clean`은 모두 지운다.
+
+**알려진 한계**
+
+- 번들 교체는 이름 바꾸기 두 번이다. 그 사이에 앱이 강제 종료되면 옛 앱이 설치 폴더의 숨은 `.app-update-*` 폴더에만 남고, 자동으로 복구하지 않는다. 그 폴더의 `old.app`을 원래 이름으로 옮기거나 새 DMG로 설치한다
+- 다시 시작 도우미가 환경 변수를 넘기지 않으므로 리허설 앱은 다시 시작한 뒤 업데이터가 꺼진다
+
 ### 권한
 
 | 권한 | 용도 | 시점 |
@@ -674,6 +712,8 @@ npm run signing:status                                     # ready인지 확인
 | 이벤트 스트림 가정 | `AsyncStream`은 `finish()` 뒤에도 버퍼를 먼저 배출한다 (서비스가 세대 번호로 늦은 이벤트를 버리는 근거) |
 | KeyChord | 문자열 왕복(수식키 순서 고정), 대소문자·공백·별칭(esc·enter·backspace·alt·pgdn), 잘못된 입력 거부, 키 코드로 만들기, 표시 문자열(⇧⌘←·Space·F5), `HotKeySpec.keyCodes`와 키 코드 일치·`chord`, 키 이름에 구분자 없음·중복 없음 |
 | InputDevice·InputGesture | Family ID 매핑, 기본 Profile(마우스만), 접촉 상태 이름 왕복, 표시 이름(앞뒤/위아래), 진단 종류 숨김, 이벤트 설명 형식 |
+| UpdateController (가짜 업데이터) | 최신·받아서 바꿈·쓸 수 없는 폴더(받지 않음)·확인 실패·설치 실패·옛 앱을 되돌리지 못함의 상태와 문구, 바꿔 둔 버전보다 새것만 다시 받음, 보이는 안내는 뒤이은 실패로 지워지지 않음, 겹친 요청은 하나씩, 자동 확인 설정과 조용함, 꺼진 컨트롤러 |
+| AppRelauncher | 도우미 인자 조립: pid·번들 경로·인자가 위치 인자로만 들어감(공백·따옴표·`$()`가 든 경로) |
 
 `MCAPTURE_PERF=1 ./scripts/test.sh -c release -Xswiftc -enable-testing --filter 성능`은 110만 개 합성 인덱스 검색 시간과 이 Mac의 실제 홈 스캔(읽기만)을 기록한다. 시간으로 실패시키지 않는다.
 

@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import MCaptureCore
 import SwiftUI
 
@@ -13,15 +14,18 @@ final class SettingsWindowController {
     private let model: SettingsModel
     private let findFile: FindFileSettingsModel
     private let gesture: GestureSettingsModel
+    private let updates: UpdateController
+    private var updateSubscription: AnyCancellable?
     private var window: NSWindow?
     private var editorSheet: NSWindow?
     private let tabs = NSTabViewController()
     private var toolbar: SettingsToolbar?
 
-    init(findFile controller: FindFileController, gestures: GestureService) {
+    init(findFile controller: FindFileController, gestures: GestureService, updates: UpdateController) {
         model = SettingsModel(recorder: keyRecorder)
         findFile = FindFileSettingsModel(controller: controller)
         gesture = GestureSettingsModel(service: gestures, recorder: keyRecorder)
+        self.updates = updates
         // 바인딩 행이 늘거나 줄면 창 높이를 다시 맞춘다
         gesture.onConfirmDelete = { [weak self] binding in
             guard let self, let window = self.window else { return }
@@ -37,6 +41,13 @@ final class SettingsWindowController {
         gesture.onPresentEditor = { [weak self] in self?.presentGestureEditor() }
         gesture.onDismissEditor = { [weak self] in self?.dismissGestureEditor() }
         gesture.onLayoutChange = { [weak self] in self?.fitToSelectedTab(animate: true) }
+        // 업데이트 상태에 따라 일반 탭의 줄 수가 달라진다. 값이 바뀐 뒤 다음 턴에 창 높이를 다시 맞춘다
+        updateSubscription = updates.$status.dropFirst().sink { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.window?.isVisible == true, self.selectedTab == .general else { return }
+                self.fitToSelectedTab(animate: true)
+            }
+        }
     }
 
     /// 설정 창을 띄운다. tab을 주면 그 탭을, 없으면 마지막에 본 탭(처음엔 일반)을 연다
@@ -156,7 +167,7 @@ final class SettingsWindowController {
     @ViewBuilder
     private func content(for tab: SettingsTab) -> some View {
         switch tab {
-        case .general: GeneralSettingsView(model: model)
+        case .general: GeneralSettingsView(model: model, updates: updates)
         case .capture: CaptureSettingsView(model: model)
         case .find: FindFileSettingsView(model: findFile, hotkeys: model)
         case .gesture: GestureSettingsView(model: gesture)

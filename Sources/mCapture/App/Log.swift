@@ -11,6 +11,7 @@ enum Log {
     static let gesture = Logger(subsystem: AppVariant.current.bundleIdentifier, category: "gesture")
     static let window = Logger(subsystem: AppVariant.current.bundleIdentifier, category: "window")
     static let display = Logger(subsystem: AppVariant.current.bundleIdentifier, category: "display")
+    static let update = Logger(subsystem: AppVariant.current.bundleIdentifier, category: "update")
 }
 
 extension Duration {

@@ -72,6 +72,7 @@ final class Preferences {
         static let gestureEnabled = "gestureEnabled"
         static let gestureBindings = "gestureBindings"
         static let displayAutoRecovery = "displayAutoRecovery"
+        static let updateAutoCheck = "updateAutoCheck"
     }
 
     /// 저장 폴더와 단축키 기본값은 실행 변형(사용 중인 앱 / 개발 빌드)마다 다르다
@@ -136,6 +137,7 @@ final class Preferences {
             Key.gestureEnabled: true,
             Key.gestureBindings: [String](),
             Key.displayAutoRecovery: false,
+            Key.updateAutoCheck: true,
             // AppKit 툴팁이 뜨기까지 기다리는 시간(ms). 시스템 기본(약 1초)보다 빨리 보이게 한다
             "NSInitialToolTipDelay": 300,
         ])
@@ -295,6 +297,9 @@ final class Preferences {
         get { defaults.bool(forKey: Key.displayAutoRecovery) }
         set { defaults.set(newValue, forKey: Key.displayAutoRecovery) }
     }
+
+    /// 새 버전을 주기적으로 확인해 받아 둔다. 업데이터가 켜진 공식 빌드에서만 뜻이 있다
+    var updateAutoCheck: Bool { defaults.bool(forKey: Key.updateAutoCheck) }
 
     /// 가리기 도구 방식. "pixelate" 또는 "blur"로 저장한다
     var annotationRedactMode: RedactMode {

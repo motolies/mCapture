@@ -8,11 +8,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let sleepPreventer = SleepPreventer()
     private lazy var exporter = Exporter(preferences: preferences)
     private lazy var coordinator = CaptureCoordinator(preferences: preferences, exporter: exporter)
-    private lazy var settings = SettingsWindowController(findFile: fileFinder, gestures: gestures)
+    private lazy var settings = SettingsWindowController(findFile: fileFinder, gestures: gestures, updates: updates)
     private lazy var fileFinder = FindFileController(preferences: preferences, exporter: exporter)
     private lazy var systemMonitor = SystemMonitorController(preferences: preferences)
     private lazy var gestures = GestureService(preferences: preferences)
+    private lazy var updates = UpdateController(preferences: preferences)
     private let termination = TerminationRace()
+    /// 종료가 확정되면 새 버전으로 다시 연다
+    private var relaunchesAfterTermination = false
+    /// 종료 절차가 시작됐는지 (한 번 시작하면 되돌리지 않는다)
+    private var isTerminating = false
     private var statusItem: StatusItemController?
     // 실행이 끝나기 전에 받은 URL. 실행을 마치면 nil
     private var pendingURLs: [URL]? = []
@@ -20,7 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         DragOutFiles.clear()
         NSApp.mainMenu = MainMenu.build(appDelegate: self)
-        statusItem = StatusItemController(preferences: preferences, sleepPreventer: sleepPreventer) { [weak self] action in
+        statusItem = StatusItemController(preferences: preferences, sleepPreventer: sleepPreventer, updates: updates) { [weak self] action in
             self?.perform(action)
         }
 
@@ -65,6 +70,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 인식 실패한 디스플레이가 이미 꽂힌 채로 앱이 시작됐을 수 있다
         DisplayRecovery.scheduleAutomaticCheck()
 
+        updates.onRestart = { [weak self] in self?.restart() }
+        updates.start()
+
         let pending = pendingURLs ?? []
         pendingURLs = nil
         pending.forEach(handle)
@@ -95,16 +103,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// 종료 전에 파일 찾기 인덱스의 바뀐 내용을 저장한다. 2초 안에 못 끝내도 종료한다.
     /// 제스처는 먼저 멈춘다 (저장을 기다리는 동안 제스처가 캡처를 시작하지 않게)
+    /// 다시 시작 요청이 있었으면 종료가 확정된 이때 다시 여는 도우미를 띄운다
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        isTerminating = true
         gestures.stop()
         let fileFinder = fileFinder
         systemMonitor.stop()
         termination.start(timeout: .seconds(2), save: {
             await fileFinder.saveBeforeQuit()
-        }, reply: {
+        }, reply: { [weak self] in
+            if self?.relaunchesAfterTermination == true { AppRelauncher.relaunchAfterExit() }
             NSApp.reply(toApplicationShouldTerminate: true)
         })
         return .terminateLater
+    }
+
+    /// 평소 종료와 같은 길로 끝낸 뒤 새 버전으로 다시 연다
+    private func restart() {
+        relaunchesAfterTermination = true
+        NSApp.terminate(nil)
+        // 대화상자가 떠 있어 종료가 시작되지 않았으면, 나중에 그냥 종료할 때 다시 열리지 않게 거둔다
+        if !isTerminating { relaunchesAfterTermination = false }
     }
 
     /// 실행 중에 앱을 다시 실행하면(Finder·Spotlight·Dock 아이콘 클릭) 빈 캔버스를 띄운다. 처음 실행할 때는 불리지 않는다

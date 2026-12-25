@@ -5,6 +5,7 @@ import * as fs from 'node:fs';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { gunzipSync } from 'node:zlib';
 import {
   checkIdentity,
   checkTag,
@@ -30,7 +31,8 @@ const PIN = {
   notAfter: '2035-01-01T00:00:00Z',
 };
 const DMG = 'mCapture-1.2.3.dmg';
-const ASSETS = [DMG, 'manifest.json', 'SHA256SUMS'].sort();
+const ARCHIVE = 'mCapture.app.tar.gz';
+const ASSETS = [DMG, ARCHIVE, 'latest.json', 'manifest.json', 'SHA256SUMS'].sort();
 after(() => {
   for (const root of fixtures) fs.rmSync(root, { recursive: true, force: true });
   // 동시에 도는 다른 테스트의 폴더는 남기고 빈 폴더만 지운다
@@ -194,6 +196,24 @@ function remoteCommand(root, remote, program, args) {
   return '';
 }
 
+/** 실제 tar 를 돌린다. 묶을 때 change 가 있으면 앱의 사본을 고쳐 어긋난 묶음을 만든다. */
+function tar(root, args, change) {
+  const run = (list) => {
+    const result = spawnSync('/usr/bin/tar', list, { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+  };
+  const from = args.indexOf('-C') + 1;
+  if (!change || !args.includes('-czf')) return run(args);
+  const source = fs.mkdtempSync(path.join(root, 'build/archive-'));
+  const app = args[from + 1];
+  fs.cpSync(path.join(args[from], app), path.join(source, app), {
+    recursive: true,
+    verbatimSymlinks: true,
+  });
+  change(source);
+  run([...args.slice(0, from), source, ...fs.readdirSync(source)]);
+}
+
 /** 앱 빌드만 고른다. */
 const isBuild = (call) => call.program.endsWith('/scripts/make-dmg.sh');
 
@@ -238,19 +258,33 @@ function runner(root, overrides = {}) {
       });
     if (program === path.join(root, 'scripts/make-dmg.sh')) {
       assert.deepEqual(args, []);
-      assert.deepEqual(options, { cwd: root, stdio: 'inherit' });
+      // 업데이터는 켜고, 변형은 make-dmg.sh 가 정하도록 부른 셸의 값을 넘기지 않는다
+      assert.deepEqual(options, {
+        cwd: root,
+        stdio: 'inherit',
+        env: { PATH: '/test/bin', MCAPTURE_BUILD_UPDATER: '1' },
+      });
       fakeBuild(root, overrides);
       return '';
     }
-    if (program === '/usr/bin/plutil')
-      return {
+    if (program === '/usr/bin/tar') {
+      tar(root, args, overrides.archive);
+      return '';
+    }
+    if (program === '/usr/bin/plutil') {
+      const value = {
         CFBundleShortVersionString: checkVersions(root),
         CFBundleIdentifier: 'com.motolies.mcapture',
         LSMinimumSystemVersion: '15.0',
         CFBundleExecutable: 'mCapture',
         MCaptureGitCommit: git(root, 'rev-parse', '--short=7', 'HEAD'),
+        MCaptureUpdater: 'true',
         ...overrides.plist,
       }[args[1]];
+      // 실제 plutil 처럼 없는 키는 실패로 답한다
+      if (value === undefined) throw new Error(`plutil failed (1): no value at ${args[1]}`);
+      return value;
+    }
     if (program === '/usr/bin/lipo') return overrides.arch ?? 'arm64';
     if (program === '/usr/bin/codesign') {
       if (overrides.signatureFailure && args[0] === '--verify')
@@ -294,6 +328,7 @@ function context(root, overrides = {}) {
     root,
     platform: 'darwin',
     arch: 'arm64',
+    env: { PATH: '/test/bin', MCAPTURE_VARIANT: 'dev' },
     now: new Date('2026-01-01'),
   };
 }
@@ -478,23 +513,75 @@ test('successful packaging writes the verified folder and refuses overwrite', ()
     notarized: false,
     executableSha256: hash(path.join(output, executable)),
     dmgSha256: hash(path.join(output, DMG)),
+    updater: { archive: ARCHIVE, archiveSha256: hash(path.join(output, ARCHIVE)) },
   });
   assert.equal(
     fs.readFileSync(path.join(output, 'SHA256SUMS'), 'utf8'),
-    [DMG, 'manifest.json', executable]
+    [DMG, ARCHIVE, 'latest.json', 'manifest.json', executable]
       .map((name) => `${hash(path.join(output, name))}  ${name}\n`)
       .join(''),
   );
-  // 앱 사본과 DMG 안의 앱을 모두 검증한다
+  // 앱 사본과 DMG·업데이트 묶음 안의 앱을 모두 검증한다
   assert.equal(
     ctx.calls.filter((call) => call.program === '/usr/bin/codesign' && call.args[0] === '--verify')
       .length,
-    2,
+    3,
   );
   assert.throws(() => main(['macos'], ctx), /already exists/);
   assert.equal(ctx.calls.filter(isBuild).length, 1);
   assert.equal(fs.existsSync(path.join(root, 'release/.release.lock')), false);
   assert.deepEqual(fs.readdirSync(path.join(root, 'build/tmp')), []);
+});
+
+test('packaging describes the update archive for installed apps', () => {
+  const root = fixture();
+  git(root, 'tag', '-a', '1.2.2', '-m', 'previous');
+  git(root, 'commit', '--allow-empty', '-qm', '첫 기능');
+  git(root, 'commit', '--allow-empty', '-qm', '둘째 기능');
+  const ctx = context(root);
+  main(['tag'], ctx);
+  main(['macos'], ctx);
+  const output = path.join(root, 'release/1.2.3');
+  const archive = path.join(output, ARCHIVE);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(output, 'latest.json'), 'utf8')), {
+    schemaVersion: 1,
+    version: '1.2.3',
+    notes: '- 둘째 기능\n- 첫 기능',
+    pub_date: '2026-01-01T00:00:00.000Z',
+    platforms: {
+      'darwin-aarch64': {
+        url: `https://github.com/motolies/mCapture/releases/download/1.2.3/${ARCHIVE}`,
+        sha256: hash(archive),
+        size: fs.statSync(archive).size,
+      },
+    },
+  });
+});
+
+test('the update archive keeps links and modes and leaves out macOS side files', () => {
+  const root = fixture();
+  const ctx = context(root, {
+    bundle: (app) => {
+      fs.chmodSync(path.join(app, 'Contents/MacOS/mCapture'), 0o755);
+      const icon = path.join(app, 'Contents/Resources/AppIcon.icns');
+      const args = ['-w', 'com.example.note', 'x', icon];
+      assert.equal(spawnSync('/usr/bin/xattr', args).status, 0);
+    },
+  });
+  main(['tag'], ctx);
+  main(['macos'], ctx);
+  const archive = path.join(root, 'release/1.2.3', ARCHIVE);
+  // tar 는 `._` 항목을 풀면서 합쳐 버리므로 압축을 푼 바이트에서 찾는다
+  const bytes = gunzipSync(fs.readFileSync(archive));
+  assert.equal(bytes.includes('/._'), false);
+  assert.equal(bytes.includes('com.example.note'), false);
+  const directory = path.join(root, 'build/unpacked');
+  fs.mkdirSync(directory);
+  tar(root, ['-xzf', archive, '-C', directory]);
+  assert.deepEqual(fs.readdirSync(directory), ['mCapture.app']);
+  const contents = path.join(directory, 'mCapture.app/Contents');
+  assert.equal(fs.readlinkSync(path.join(contents, 'icon')), 'Resources/AppIcon.icns');
+  assert.equal(fs.statSync(path.join(contents, 'MacOS/mCapture')).mode & 0o111, 0o111);
 });
 
 /** 이미 끝난 프로세스의 PID (자식 프로세스를 돌려 끝낸 뒤의 번호) */
@@ -556,8 +643,8 @@ test('packaging refuses a lock without an owner PID instead of guessing', () => 
 
 /** 앱 번들 안의 파일을 바꾸는 빌드 훅 */
 const inApp = (file, text) => (app) => fs.writeFileSync(path.join(app, 'Contents', file), text);
-/** 붙인 DMG 안의 파일을 바꾸는 훅 */
-const inDmg = (file, text) => (mount) => fs.writeFileSync(path.join(mount, file), text);
+/** 붙인 DMG 나 묶기 직전 폴더 안의 파일을 바꾸는 훅 */
+const inFolder = (file, text) => (folder) => fs.writeFileSync(path.join(folder, file), text);
 for (const [name, overrides, expected] of [
   ['bad signature', { signatureFailure: true }, /invalid signature/],
   ['wrong certificate', { certificate: Buffer.from('other cert') }, /certificate/],
@@ -575,20 +662,48 @@ for (const [name, overrides, expected] of [
   ['wrong executable name', { plist: { CFBundleExecutable: 'mCaptureDev' } }, /bundle executable/],
   ['another build commit', { plist: { MCaptureGitCommit: '0000000' } }, /MCaptureGitCommit/],
   ['missing build commit', { plist: { MCaptureGitCommit: '' } }, /MCaptureGitCommit/],
+  [
+    'missing official build mark',
+    { plist: { MCaptureUpdater: undefined } },
+    /not built as an official release/,
+  ],
+  [
+    'disabled official build mark',
+    { plist: { MCaptureUpdater: 'false' } },
+    /not built as an official release/,
+  ],
   ['wrong architecture', { arch: 'x86_64 arm64' }, /arm64/],
   ['wrong app icon', { bundle: inApp('Resources/AppIcon.icns', 'old') }, /AppIcon\.icns/],
   ['damaged DMG', { dmgFailure: true }, /invalid image/],
   [
     'wrong DMG app',
-    { dmg: inDmg('mCapture.app/Contents/MacOS/mCapture', 'wrong binary') },
+    { dmg: inFolder('mCapture.app/Contents/MacOS/mCapture', 'wrong binary') },
     /different application/,
   ],
   ['wrong Applications link', { applications: '/Other' }, /Applications link/],
-  ['wrong install guide', { dmg: inDmg(GUIDE, 'old') }, /설치-안내\.md is missing or differs/],
+  ['wrong install guide', { dmg: inFolder(GUIDE, 'old') }, /설치-안내\.md is missing or differs/],
   [
     'missing install guide',
     { dmg: (mount) => fs.unlinkSync(path.join(mount, GUIDE)) },
     /설치-안내\.md is missing or differs/,
+  ],
+  [
+    'wrong app in the update archive',
+    { archive: inFolder('mCapture.app/Contents/MacOS/mCapture', 'wrong binary') },
+    /archive contains a different application/,
+  ],
+  [
+    'incomplete app in the update archive',
+    {
+      archive: (directory) =>
+        fs.unlinkSync(path.join(directory, 'mCapture.app/Contents/Resources/AppIcon.icns')),
+    },
+    /AppIcon\.icns is missing or differs/,
+  ],
+  [
+    'extra file in the update archive',
+    { archive: inFolder('extra', 'x') },
+    /contain only mCapture\.app/,
   ],
 ])
   test(`packaging does not create a release after ${name}`, () => {
@@ -600,7 +715,10 @@ for (const [name, overrides, expected] of [
     const count = (action) =>
       ctx.calls.filter((call) => call.program === '/usr/bin/hdiutil' && call.args[0] === action)
         .length;
-    assert.equal(count('attach'), overrides.dmg || overrides.applications ? 1 : 0);
+    assert.equal(
+      count('attach'),
+      overrides.dmg || overrides.applications || overrides.archive ? 1 : 0,
+    );
     assert.equal(count('detach'), count('attach'));
   });
 
@@ -644,11 +762,16 @@ function publishable() {
   return { root, remote, folder: path.join(root, 'release/1.2.3') };
 }
 
-/** 업데이트 안내 파일까지 만든 릴리스 폴더처럼 latest.json 을 폴더와 SHA256SUMS 에 더한다. */
-function addUpdateManifest(folder) {
-  const file = path.join(folder, 'latest.json');
-  fs.writeFileSync(file, '{"version":"1.2.3"}\n');
-  fs.appendFileSync(path.join(folder, 'SHA256SUMS'), `${hash(file)}  latest.json\n`);
+/** 업데이터가 없던 때의 릴리스 폴더처럼 묶음과 latest.json 을 폴더와 SHA256SUMS 에서 뺀다. */
+function removeUpdateFiles(folder) {
+  const sums = path.join(folder, 'SHA256SUMS');
+  const names = [ARCHIVE, 'latest.json'];
+  for (const name of names) fs.unlinkSync(path.join(folder, name));
+  const lines = fs.readFileSync(sums, 'utf8').split('\n');
+  fs.writeFileSync(
+    sums,
+    lines.filter((line) => !names.some((name) => line.endsWith(`  ${name}`))).join('\n'),
+  );
 }
 
 /** 게시를 한 번 실행해 결과(또는 오류)와 원격 쓰기·받는 쪽 확인의 순서를 돌려준다. 서명 키·플랫폼은 없다. */
@@ -676,7 +799,7 @@ test('publish pushes, drafts, uploads, publishes, verifies and then records', ()
   fs.writeFileSync(path.join(folder, '.DS_Store'), 'finder');
   const { result, error, steps } = publish(root, remote);
   assert.ifError(error);
-  assert.deepEqual(steps, ['push', 'create', 'upload', 'edit', 'curl']);
+  assert.deepEqual(steps, ['push', 'create', 'upload', 'edit', 'curl', 'curl']);
   assert.equal(remote.release.title, '둘째 기능');
   assert.equal(remote.release.notes, '- 둘째 기능\n- 첫 기능\n');
   assert.deepEqual(remote.release.assets.map((asset) => asset.name).sort(), ASSETS);
@@ -736,11 +859,11 @@ test('publish dry-run reports the remaining work without any write', () => {
 
 // 원격에는 반영됐지만 실패로 보고된 경우까지, 다음 실행은 원격 상태를 읽고 남은 일만 한다.
 for (const [step, remaining] of [
-  ['push', ['create', 'upload', 'edit', 'curl']],
-  ['create', ['upload', 'edit', 'curl']],
-  ['upload', ['upload', 'edit', 'curl']],
-  ['edit', ['curl']],
-  ['curl', ['curl']],
+  ['push', ['create', 'upload', 'edit', 'curl', 'curl']],
+  ['create', ['upload', 'edit', 'curl', 'curl']],
+  ['upload', ['upload', 'edit', 'curl', 'curl']],
+  ['edit', ['curl', 'curl']],
+  ['curl', ['curl', 'curl']],
 ])
   test(`publish resumes after a failure at ${step}`, () => {
     const { root, remote, folder } = publishable();
@@ -762,7 +885,7 @@ test('publish accepts an identical published release and refuses a different one
   assert.ifError(publish(root, remote).error);
   const again = publish(root, remote);
   assert.ifError(again.error);
-  assert.deepEqual(again.steps, ['curl']);
+  assert.deepEqual(again.steps, ['curl', 'curl']);
   assert.equal(again.result.alreadyPublished, true);
   fs.unlinkSync(path.join(folder, 'published.json'));
   const { assets } = remote.release;
@@ -790,7 +913,6 @@ test('publish keeps the draft when uploaded assets do not match', () => {
 
 test('publish does not record success when the latest download differs', () => {
   const { root, remote, folder } = publishable();
-  addUpdateManifest(folder);
   for (const name of ['SHA256SUMS', 'latest.json']) {
     remote.latest = { [name]: 'older release' };
     assert.match(
@@ -801,14 +923,14 @@ test('publish does not record success when the latest download differs', () => {
   }
 });
 
-// latest.json 이 없는 폴더의 게시는 위의 정상 순서 테스트가 확인한다.
-test('publish also checks latest.json when the release folder has one', () => {
+// latest.json 이 있는 폴더의 게시는 위의 정상 순서 테스트가 확인한다.
+test('publish accepts a release folder without update files', () => {
   const { root, remote, folder } = publishable();
-  addUpdateManifest(folder);
+  removeUpdateFiles(folder);
   const { error, steps, result } = publish(root, remote);
   assert.ifError(error);
-  assert.deepEqual(steps, ['push', 'create', 'upload', 'edit', 'curl', 'curl']);
-  assert.ok(result.upload.includes('latest.json'));
+  assert.deepEqual(steps, ['push', 'create', 'upload', 'edit', 'curl']);
+  assert.equal(result.upload.includes('latest.json'), false);
 });
 
 test('publish notes start from the newest old lightweight tag', () => {
@@ -871,6 +993,28 @@ test('publish requires the verified local release of HEAD on master', () => {
     assert.match(error.message, expected);
     assert.deepEqual(steps, []);
   }
+});
+
+test('every command rejects updater variables before writes without exposing values', () => {
+  const root = fixture();
+  const before = fs.readFileSync(path.join(root, INFO_PLIST), 'utf8');
+  const commit = git(root, 'rev-parse', 'HEAD');
+  for (const key of ['MCAPTURE_BUILD_UPDATER', 'MCAPTURE_UPDATER_ENDPOINT'])
+    for (const value of ['private-value', ''])
+      for (const args of [['prepare', '3.0.0'], ['tag'], ['check'], ['macos'], ['publish']]) {
+        const ctx = context(root);
+        ctx.env[key] = value;
+        assert.throws(
+          () => main(args, ctx),
+          (error) =>
+            error.message.includes(`Unset ${key}`) && !error.message.includes('private-value'),
+        );
+        assert.deepEqual(ctx.calls, []);
+      }
+  assert.equal(fs.readFileSync(path.join(root, INFO_PLIST), 'utf8'), before);
+  assert.equal(git(root, 'rev-parse', 'HEAD'), commit);
+  assert.equal(git(root, 'tag', '--list'), '');
+  assert.equal(fs.existsSync(path.join(root, 'release')), false);
 });
 
 test('origin URLs resolve to owner/repo without exposing credentials', () => {

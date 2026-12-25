@@ -22,8 +22,14 @@ const TAG_PATTERN = /^\d+\.\d+\.\d+$/;
 const SIGNING_NAME = 'motolies';
 /** 게시를 끝까지 확인한 뒤 릴리스 폴더에 남기는 기록 */
 const PUBLISH_RECORD = 'published.json';
+/** 설치된 앱이 업데이트를 찾는 GitHub Releases 주소 */
+const RELEASES_URL = 'https://github.com/motolies/mCapture/releases';
 /** 최신 릴리스에서 앱이 읽는 업데이트 안내 파일 */
 const UPDATE_MANIFEST = 'latest.json';
+/** 앱이 업데이트할 때 내려받는 묶음 */
+const UPDATE_ARCHIVE = 'mCapture.app.tar.gz';
+/** 인앱 업데이터의 빌드·리허설 변수. 릴리스를 부르는 셸에는 없어야 한다. */
+const UPDATER_KEYS = ['MCAPTURE_BUILD_UPDATER', 'MCAPTURE_UPDATER_ENDPOINT'];
 
 /** 셸 해석 없이 명령을 실행하며 실패를 다음 단계로 넘기지 않는다. */
 function command(program, args, options = {}) {
@@ -43,6 +49,12 @@ export function validateVersion(version) {
   if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version ?? ''))
     throw new Error('Version must be X.Y.Z without leading zeroes or prerelease/build suffixes.');
   return version;
+}
+
+/** 업데이터 변수가 남은 셸에서는 어떤 명령도 시작하지 않는다. 빈 값도 막고, 값은 오류에 싣지 않는다. */
+export function checkReleaseEnvironment(env) {
+  for (const key of UPDATER_KEYS)
+    if (env[key] !== undefined) throw new Error(`Unset ${key} before releasing.`);
 }
 
 /** plist 의 버전 값 하나만 읽거나 바꾼다. 나머지 글자(주석·들여쓰기)는 그대로 둔다. */
@@ -132,7 +144,29 @@ function verifyCopy(bundled, source, name) {
     throw new Error(`Bundled ${name} is missing or differs from the repository.`);
 }
 
-/** 최종 앱의 버전·빌드 커밋·아키텍처·아이콘·서명과 내장 leaf 인증서를 검증한다. */
+/** 업데이터를 켜는 공식 빌드 표시가 불리언 true 인지 확인한다. 앱은 문자열 "true" 를 표시로 보지 않는다. */
+function verifyOfficialBuild(run, plist) {
+  const message = 'The app was not built as an official release (MCaptureUpdater).';
+  let value;
+  try {
+    value = run('/usr/bin/plutil', [
+      '-extract',
+      'MCaptureUpdater',
+      'raw',
+      '-expect',
+      'bool',
+      '-o',
+      '-',
+      plist,
+    ]);
+  } catch (cause) {
+    // 키가 없거나 형식이 다르면 plutil 이 실패한다
+    throw new Error(message, { cause });
+  }
+  if (value !== 'true') throw new Error(message);
+}
+
+/** 최종 앱의 버전·빌드 커밋·공식 빌드 표시·아키텍처·아이콘·서명과 내장 leaf 인증서를 검증한다. */
 export function verifyApp(run, app, expected, scratch) {
   const plist = path.join(app, 'Contents/Info.plist');
   const get = (key) => run('/usr/bin/plutil', ['-extract', key, 'raw', '-o', '-', plist]);
@@ -147,6 +181,7 @@ export function verifyApp(run, app, expected, scratch) {
   const built = get('MCaptureGitCommit');
   if (!/^[a-f0-9]{7,40}$/.test(built) || !expected.commit.startsWith(built))
     throw new Error(`MCaptureGitCommit (${built}) does not match HEAD.`);
+  verifyOfficialBuild(run, plist);
   const binary = path.join(app, 'Contents/MacOS', EXECUTABLE);
   if (run('/usr/bin/lipo', ['-archs', binary]).trim() !== 'arm64')
     throw new Error('Release must contain only arm64.');
@@ -183,6 +218,43 @@ export function verifyDmg(run, dmg, expected, scratch, appInfo) {
   } finally {
     if (mounted) run('/usr/bin/hdiutil', ['detach', mount]);
   }
+}
+
+/**
+ * 검증을 마친 앱을 업데이트용으로 묶는다. 확장 속성은 `._` 부속 파일로 들어가 풀 때 서명을 깰 수 있어 빼고,
+ * 공개하는 파일이라 빌드한 사람의 계정 이름도 넣지 않는다. update-rehearsal.sh 도 같은 인자를 쓴다.
+ */
+function createUpdaterArchive(run, app, archive) {
+  run('/usr/bin/tar', [
+    '--no-mac-metadata',
+    '--no-xattrs',
+    '--no-acls',
+    '--numeric-owner',
+    '-czf',
+    archive,
+    '-C',
+    path.dirname(app),
+    path.basename(app),
+  ]);
+}
+
+/** 묶음을 앱의 업데이터처럼 다시 풀어, 안의 앱이 DMG 의 앱과 같은 검사를 통과하고 실행 파일도 같은지 확인한다. */
+export function verifyUpdaterArchive(run, archive, expected, scratch, appInfo) {
+  const directory = path.join(scratch, 'updater');
+  fs.mkdirSync(directory);
+  run('/usr/bin/tar', ['-xzf', archive, '-C', directory]);
+  if (fs.readdirSync(directory).join() !== APP_NAME)
+    throw new Error(`Updater archive must contain only ${APP_NAME}.`);
+  const contents = verifyApp(run, path.join(directory, APP_NAME), expected, scratch);
+  if (contents.binarySha256 !== appInfo.binarySha256)
+    throw new Error('Updater archive contains a different application binary.');
+}
+
+/** 인앱 업데이터를 켜는 빌드 환경을 만든다. 변형은 make-dmg.sh 가 production 으로 직접 정한다. */
+function buildEnvironment(env) {
+  const result = { ...env, MCAPTURE_BUILD_UPDATER: '1' };
+  delete result.MCAPTURE_VARIANT;
+  return result;
 }
 
 /** 프로세스가 살아 있는지 신호를 보내지 않고 확인한다. 권한이 없다는 답도 살아 있는 것으로 본다. */
@@ -258,7 +330,11 @@ function packageMacos(ctx, info) {
     const builtDmg = path.join(root, 'build', dmgName);
     // 빌드가 결과를 만들지 못했을 때 옛 결과를 집어 오지 않도록 먼저 지운다
     for (const old of [builtApp, builtDmg]) fs.rmSync(old, { recursive: true, force: true });
-    run(path.join(root, 'scripts/make-dmg.sh'), [], { cwd: root, stdio: 'inherit' });
+    run(path.join(root, 'scripts/make-dmg.sh'), [], {
+      cwd: root,
+      stdio: 'inherit',
+      env: buildEnvironment(ctx.env),
+    });
     const app = path.join(stage, APP_NAME);
     fs.cpSync(builtApp, app, {
       recursive: true,
@@ -268,6 +344,7 @@ function packageMacos(ctx, info) {
       errorOnExist: true,
     });
     fs.copyFileSync(builtDmg, path.join(stage, dmgName), fs.constants.COPYFILE_EXCL);
+    const archive = path.join(stage, UPDATE_ARCHIVE);
     const scratchRoot = path.join(root, 'build/tmp');
     fs.mkdirSync(scratchRoot, { recursive: true });
     const scratch = fs.mkdtempSync(path.join(scratchRoot, 'release-verify-'));
@@ -276,6 +353,8 @@ function packageMacos(ctx, info) {
       const expected = { ...info, root };
       appInfo = verifyApp(run, app, expected, scratch);
       verifyDmg(run, path.join(stage, dmgName), expected, scratch, appInfo);
+      createUpdaterArchive(run, app, archive);
+      verifyUpdaterArchive(run, archive, expected, scratch, appInfo);
     } finally {
       fs.rmSync(scratch, { recursive: true, force: true });
     }
@@ -284,6 +363,22 @@ function packageMacos(ctx, info) {
       checkTag(run, root, checkVersions(root)) !== info.tag
     )
       throw new Error('Source changed during the release build.');
+    const archiveSha256 = sha256(archive);
+    const latest = {
+      schemaVersion: 1,
+      version: info.version,
+      notes: releaseNotes(ctx, info),
+      pub_date: ctx.now.toISOString(),
+      platforms: {
+        'darwin-aarch64': {
+          // 받는 도중 새 릴리스가 나와도 안내와 파일이 어긋나지 않도록 latest 가 아닌 태그 주소를 쓴다
+          url: `${RELEASES_URL}/download/${info.tag}/${UPDATE_ARCHIVE}`,
+          sha256: archiveSha256,
+          size: fs.statSync(archive).size,
+        },
+      },
+    };
+    fs.writeFileSync(path.join(stage, UPDATE_MANIFEST), `${JSON.stringify(latest, null, 2)}\n`);
     const manifest = {
       schemaVersion: 1,
       product: 'mCapture',
@@ -297,11 +392,16 @@ function packageMacos(ctx, info) {
       notarized: false,
       executableSha256: appInfo.binarySha256,
       dmgSha256: sha256(path.join(stage, dmgName)),
+      updater: { archive: UPDATE_ARCHIVE, archiveSha256 },
     };
     fs.writeFileSync(path.join(stage, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
-    const sums = [dmgName, 'manifest.json', `${APP_NAME}/Contents/MacOS/${EXECUTABLE}`].map(
-      (name) => `${sha256(path.join(stage, name))}  ${name}\n`,
-    );
+    const sums = [
+      dmgName,
+      UPDATE_ARCHIVE,
+      UPDATE_MANIFEST,
+      'manifest.json',
+      `${APP_NAME}/Contents/MacOS/${EXECUTABLE}`,
+    ].map((name) => `${sha256(path.join(stage, name))}  ${name}\n`);
     fs.writeFileSync(path.join(stage, 'SHA256SUMS'), sums.join(''));
     if (fs.existsSync(output)) throw new Error(`Release already exists: release/${info.tag}`);
     fs.renameSync(stage, output);
@@ -597,11 +697,13 @@ export function main(args, options = {}) {
   const ctx = {
     root: ROOT,
     run: command,
+    env: process.env,
     platform: process.platform,
     arch: process.arch,
     now: new Date(),
     ...options,
   };
+  checkReleaseEnvironment(ctx.env);
   const dryRun = args.includes('--dry-run');
   const values = args.filter((value) => value !== '--dry-run');
   const [action, versionArg, ...rest] = values;

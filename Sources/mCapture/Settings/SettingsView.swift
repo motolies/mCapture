@@ -145,6 +145,8 @@ enum SettingsTab: String, CaseIterable {
 /// 일반 탭: 여러 기능이 함께 쓰는 설정과 앱 정보
 struct GeneralSettingsView: View {
     @ObservedObject var model: SettingsModel
+    @ObservedObject var updates: UpdateController
+    @AppStorage(Preferences.Key.updateAutoCheck) private var updateAutoCheck = true
 
     var body: some View {
         Form {
@@ -179,6 +181,9 @@ struct GeneralSettingsView: View {
                 note: "창 가운데로 이동: 앞에 있는 앱의 창을 마우스 커서가 있는 화면 가운데로 옮깁니다. 화면보다 크면 사용 영역에 맞게 줄입니다."
             )
 
+            // 스스로 업데이트하지 않는 빌드(개발 빌드 등)에는 보이지 않는다
+            if updates.isEnabled { updateSection }
+
             Section("정보") {
                 LabeledContent("버전") {
                     Text(AppVersion.current.displayString)
@@ -191,6 +196,28 @@ struct GeneralSettingsView: View {
         }
         .formStyle(.grouped)
         .frame(width: SettingsTab.contentWidth)
+    }
+
+    // 자동 확인 설정, 지금 상태, 바로 확인·다시 시작
+    private var updateSection: some View {
+        Section("업데이트") {
+            Toggle("업데이트 자동 확인", isOn: $updateAutoCheck)
+            LabeledContent("상태") {
+                Text(UpdateController.summary(of: updates.status, hasChecked: updates.hasChecked))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Spacer()
+                Button("지금 확인") { updates.checkNow() }
+                    .disabled(updates.isBusy)
+                if case .ready = updates.status {
+                    Button("다시 시작") { updates.restart() }
+                }
+            }
+            Text("새 버전을 받아 서명을 확인한 뒤 바꿔 둡니다. 다시 시작하면 적용됩니다.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
     }
 
     /// 소스 저장소 (화면 표시용, 누르면 https로 기본 브라우저에서 연다)

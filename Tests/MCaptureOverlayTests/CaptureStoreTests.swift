@@ -72,6 +72,19 @@ struct CaptureStoreTests {
         #expect(try Data(contentsOf: url) == Data([2, 3]))
     }
 
+    /// 파일만 없으면 삭제로 보고, 폴더째 보이지 않으면 기록을 남긴다.
+    @Test func deletedOnlyWhenFolderExists() throws {
+        let folder = try fixture()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: "image.png")
+        try Data([1]).write(to: url)
+        #expect(!CaptureEntry.isDeleted(url))
+        try FileManager.default.removeItem(at: url)
+        #expect(CaptureEntry.isDeleted(url))
+        try FileManager.default.removeItem(at: folder)
+        #expect(!CaptureEntry.isDeleted(url))
+    }
+
     /// 최근 100개만 유지하며 가장 오래된 원본도 삭제하지 않는다.
     @Test func capacity() throws {
         let folder = try fixture()

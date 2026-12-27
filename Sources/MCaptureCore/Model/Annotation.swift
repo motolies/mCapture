@@ -188,6 +188,9 @@ public struct Annotation: Identifiable, Equatable, Sendable {
         return false
     }
 
+    /// 그리기 도구로 눌렀을 때 고를 수 있는지. 이미지와 가리기는 건너뛰어 그 위에 바로 그리게 한다.
+    public var isSelectableWhileDrawing: Bool { !isBaseLayer && !isSolidMask }
+
     /// 붙여넣은 이미지·블러·픽셀화·형광펜은 다른 주석 아래에 둔다.
     public var isBaseLayer: Bool {
         switch shape {

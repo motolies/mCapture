@@ -65,7 +65,7 @@ final class CaptureHistory: ObservableObject {
         refresh()
     }
 
-    /// 패널을 다시 열면 사라진 경로를 빼고 외부 수정본을 재인식한다.
+    /// 패널을 다시 열면 지워진 파일을 빼고 외부 수정본을 재인식한다. 폴더째 보이지 않는 기록은 남겨 둔다.
     private func refresh() {
         update { store in
             for entry in try store.entries() {
@@ -74,7 +74,8 @@ final class CaptureHistory: ObservableObject {
                         try store.record(entry.url, saved: entry.saved)
                     }
                 } catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile {
-                    try store.remove(entry)
+                    if CaptureEntry.isDeleted(entry.url) { try store.remove(entry) }
+                    else { failures.insert(entry.id) }
                 } catch CocoaError.fileReadNoPermission {
                     failures.insert(entry.id)
                 }

@@ -100,3 +100,17 @@ struct AnnotationSizeTests {
         #expect(AnnotationSize(20).blurRadius == 40)
     }
 }
+
+@Suite("AnnotationSelection")
+struct AnnotationSelectionTests {
+    /// 불투명·픽셀화 가리기는 그리기 도구에 끌리지 않고 일반 도형은 계속 고를 수 있다.
+    @Test func drawingToolSkipsMasks() {
+        let rect = CGRect(x: 0, y: 0, width: 10, height: 10)
+        func selectable(_ shape: AnnotationShape) -> Bool { Annotation(shape: shape, style: AnnotationStyle(color: RGBAColor.palette[0], size: .medium)).isSelectableWhileDrawing }
+        #expect(!selectable(.redact(rect, .solid)))
+        #expect(!selectable(.redact(rect, .pixelate)))
+        #expect(!selectable(.highlighter(rect)))
+        #expect(selectable(.rectangle(rect)))
+        #expect(selectable(.arrow(start: .zero, end: CGPoint(x: 10, y: 10))))
+    }
+}

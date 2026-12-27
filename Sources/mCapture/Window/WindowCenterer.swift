@@ -32,8 +32,14 @@ enum WindowCenterer {
         return result
     }
 
+    /// 창을 키우려 했는데 이전 화면의 크기 제한 등으로 목표보다 작게 남았는지 판정한다.
+    static func needsGrowth(from original: CGSize, to desired: CGSize, actual: CGSize) -> Bool {
+        (desired.width > original.width && actual.width < desired.width - tolerance)
+            || (desired.height > original.height && actual.height < desired.height - tolerance)
+    }
+
     /// 포커스 창을 지정된 배치로 옮긴다. 알림은 호출자가 담당한다.
-    /// 순서: 크기 조절(필요할 때만) → 실제 크기 다시 읽기 → 위치 쓰기(크기가 또 바뀌면 한 번 더) → 실제 위치 확인
+    /// 순서: 크기 조절(필요할 때만) → 실제 크기 다시 읽기 → 위치 쓰기(크기가 또 바뀌면 한 번 더) → 덜 커졌으면 다시 키우기 → 실제 위치 확인
     static func centerFocusedWindow(on screen: NSScreen?, layout: WindowLayout = .centerWindow) -> Result<CGRect, Failure> {
         // 주 화면(메뉴바 화면, 원점 0,0)의 높이가 CG↔AppKit 좌표 변환 기준. NSScreen.main은 키 창의 화면이라 쓰지 않는다
         guard let pointer = screen?.visibleFrame, let primaryHeight = NSScreen.screens.first?.frame.height else {
@@ -71,13 +77,15 @@ enum WindowCenterer {
         case .success(let frame): current = frame
         case .failure(let failure): return .failure(failure)
         }
-        // 어느 화면 전체와 똑같은 창은 전체 화면·Split View·Finder 바탕화면이다. AXFullScreen을 지원하지 않는 앱을 위한 보강
-        if NSScreen.screens.contains(where: { $0.frame == current }) { return .failure(.fullScreen) }
+        // AXFullScreen을 지원하지 않는 앱에서는 어느 화면 전체와 똑같은 창을 전체 화면·Split View·Finder 바탕화면으로 본다.
+        // 지원하는 앱의 창은 메뉴 막대와 Dock이 없는 화면에서 최대화한 일반 창일 수 있으므로 통과시킨다
+        if !window.reportsFullScreen, NSScreen.screens.contains(where: { $0.frame == current }) { return .failure(.fullScreen) }
 
         // 1) 크기부터 줄인다 (제자리에서 오른쪽·아래 변만 들어온다). 앱이 최소 크기로 막을 수 있으므로 실제 크기를 다시 읽고
         //    그 크기로 원점을 다시 계산한다 (keepSize: 못 줄였으면 왼쪽 위 정렬이 맞다). 줄이기를 거부해도 옮기기는 계속한다
         guard let area = destination(current) else { return .failure(.noScreen) }
         var target = layout.frame(current, in: area)
+        let original = current.size, desired = target.size
         if target.size != current.size {
             if let failure = window.setSize(target.size) {
                 Log.window.info("\(name, privacy: .public) 크기 조절 거부, 크기는 두고 옮김: \(String(describing: failure), privacy: .public)")
@@ -101,7 +109,26 @@ enum WindowCenterer {
             if actual.size == target.size || attempt == 1 { break }
             target = layout.frame(actual, in: area, keepSize: true)
         }
-        // 3) 확인. 위치를 고정하는 앱은 성공을 돌려주고도 움직이지 않는다
+        // 3) 작은 화면에서 큰 화면으로 옮기며 키우면 1)에서 이전 화면 크기로 막힐 수 있다. 옮긴 화면에서 한 번 더 키운다
+        if needsGrowth(from: original, to: desired, actual: actual.size) {
+            if let failure = window.setSize(desired) {
+                Log.window.info("\(name, privacy: .public) 크기 조절 거부, 크기는 두고 옮김: \(String(describing: failure), privacy: .public)")
+            } else {
+                switch read() {
+                case .success(let frame): actual = frame
+                case .failure(let failure): return .failure(failure)
+                }
+                target = layout.frame(actual, in: area, keepSize: true)
+                if let failure = window.setPosition(RectMath.flipped(target, height: primaryHeight).origin) {
+                    return .failure(map(failure, app: name))
+                }
+                switch read() {
+                case .success(let frame): actual = frame
+                case .failure(let failure): return .failure(failure)
+                }
+            }
+        }
+        // 4) 확인. 위치를 고정하는 앱은 성공을 돌려주고도 움직이지 않는다
         guard abs(actual.minX - target.minX) <= tolerance, abs(actual.minY - target.minY) <= tolerance else {
             Log.window.error("\(name, privacy: .public) 창이 움직이지 않음: 요청 \(NSStringFromRect(target), privacy: .public) 실제 \(NSStringFromRect(actual), privacy: .public)")
             return .failure(.ignored(app: name))

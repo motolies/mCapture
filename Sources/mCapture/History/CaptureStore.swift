@@ -31,6 +31,12 @@ struct CaptureEntry: Identifiable, Equatable, Sendable {
         let inode = (attributes[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
         return "\(date):\(size):\(inode)"
     }
+
+    /// 없는 파일이 실제로 지워진 것인지. 상위 폴더도 없으면 외장 디스크 분리 등 일시적인 접근 불가로 본다.
+    static func isDeleted(_ url: URL) -> Bool {
+        !FileManager.default.fileExists(atPath: url.path)
+            && FileManager.default.fileExists(atPath: url.deletingLastPathComponent().path)
+    }
 }
 
 /// 파일 저장과 독립적인 로컬 색인. 한 소유자가 순서대로 갱신하며 OCR은 DB 밖에서 수행한다.

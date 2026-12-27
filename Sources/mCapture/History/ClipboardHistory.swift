@@ -3,17 +3,31 @@ import SwiftUI
 
 /// 민감·임시 항목은 데이터를 요청하기 전에 형식 목록만 보고 건너뛴다.
 struct ClipboardBuffer {
-    struct Entry: Identifiable {
-        let id = UUID()
+    struct Image: Equatable {
         let type: NSPasteboard.PasteboardType
         let data: Data
+    }
 
-        var text: String? {
-            type == .string ? String(data: data, encoding: .utf8) : nil
+    /// 표 계산 앱처럼 텍스트와 이미지를 함께 복사하면 한 항목에 둘 다 보관한다.
+    struct Entry: Identifiable {
+        let id = UUID()
+        let text: String?
+        let image: Image?
+
+        var byteCount: Int { (text?.utf8.count ?? 0) + (image?.data.count ?? 0) }
+
+        /// 텍스트 내용으로 찾고, 이미지가 있으면 '이미지'로도 찾는다.
+        func matches(_ query: String) -> Bool {
+            query.isEmpty || text?.localizedCaseInsensitiveContains(query) == true
+                || (image != nil && "이미지 image".localizedCaseInsensitiveContains(query))
         }
 
-        func matches(_ query: String) -> Bool {
-            query.isEmpty || (text ?? "이미지 image").localizedCaseInsensitiveContains(query)
+        /// 보관한 표현을 모두 올린다. 하나라도 실패하면 false
+        func write(to board: NSPasteboard) -> Bool {
+            board.clearContents()
+            let wroteText = text.map { board.setString($0, forType: .string) } ?? true
+            let wroteImage = image.map { board.setData($0.data, forType: $0.type) } ?? true
+            return wroteText && wroteImage
         }
     }
 
@@ -39,14 +53,23 @@ struct ClipboardBuffer {
     }
 
     /// 중복은 최근으로 올리고 두 상한을 모두 만족할 때까지 오래된 순서로 비운다.
-    mutating func insert(_ data: Data, type: NSPasteboard.PasteboardType) {
-        guard !data.isEmpty, data.count <= capacity else { return }
-        entries.removeAll { $0.type == type && $0.data == data }
-        entries.insert(Entry(type: type, data: data), at: 0)
-        var bytes = entries.reduce(0) { $0 + $1.data.count }
+    mutating func insert(text: String? = nil, image: Image? = nil) {
+        let entry = Entry(text: text?.isEmpty == true ? nil : text, image: image?.data.isEmpty == true ? nil : image)
+        guard entry.byteCount > 0, entry.byteCount <= capacity else { return }
+        entries.removeAll { $0.text == entry.text && $0.image == entry.image }
+        entries.insert(entry, at: 0)
+        var bytes = entries.reduce(0) { $0 + $1.byteCount }
         while entries.count > countLimit || bytes > capacity {
-            bytes -= entries.removeLast().data.count
+            bytes -= entries.removeLast().byteCount
         }
+    }
+
+    /// 클립보드 항목에서 텍스트와 이미지를 각각 읽는다.
+    static func read(_ item: NSPasteboardItem) -> (text: String?, image: Image?) {
+        let image = item.availableType(from: [.png, .tiff]).flatMap { type in
+            item.data(forType: type).map { Image(type: type, data: $0) }
+        }
+        return (item.string(forType: .string), image)
     }
 
     mutating func remove(_ id: UUID) { entries.removeAll { $0.id == id } }
@@ -92,10 +115,10 @@ final class ClipboardHistory: ObservableObject {
         changeCount = board.changeCount
         guard ClipboardBuffer.allows(board.types ?? []),
               let items = board.pasteboardItems, items.allSatisfy({ ClipboardBuffer.allows($0.types) }),
-              let first = items.first, let type = first.availableType(from: [.png, .tiff, .string]) else { return }
-        let data = type == .string ? first.string(forType: type)?.data(using: .utf8) : first.data(forType: type)
-        guard let data, board.changeCount == changeCount else { return }
-        buffer.insert(data, type: type)
+              let first = items.first else { return }
+        let content = ClipboardBuffer.read(first)
+        guard board.changeCount == changeCount else { return }
+        buffer.insert(text: content.text, image: content.image)
     }
 
     func show() {
@@ -120,9 +143,7 @@ final class ClipboardHistory: ObservableObject {
     func copy(_ entry: ClipboardBuffer.Entry) {
         guard Preferences.shared.clipboardEnabled else { return }
         let board = NSPasteboard.general
-        board.clearContents()
-        let copied = entry.text.map { board.setString($0, forType: .string) }
-            ?? board.setData(entry.data, forType: entry.type)
+        let copied = entry.write(to: board)
         changeCount = board.changeCount
         guard copied else {
             ToastPanel.show("클립보드에 복사하지 못했습니다.", systemImage: "exclamationmark.triangle")
@@ -145,8 +166,8 @@ private struct ClipboardList: View {
                 .textFieldStyle(.roundedBorder)
             List(items) { item in
                 HStack {
+                    if let image = item.image { HistoryThumbnail(source: .memory(image.data)) }
                     if let text = item.text { Text(String(text.prefix(300))).lineLimit(3) }
-                    else { HistoryThumbnail(source: .memory(item.data)) }
                     Spacer()
                     Button("복사") { history.copy(item) }
                     Button("삭제", systemImage: "trash") { history.buffer.remove(item.id) }

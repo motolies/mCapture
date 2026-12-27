@@ -26,6 +26,23 @@ final class ScreenRecorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegat
         Task { @MainActor in self.finalized = true }
     }
 
+    /// 파일 쓰기가 끝날 때까지 기다리고, 한도를 넘기면 false. 취소되면 그때부터 cancelLimit까지만 더 기다린다.
+    /// 취소된 작업에서는 `Task.sleep`이 즉시 끝나므로 취소를 물려받지 않는 별도 Task에서 쉰다.
+    static func waitForOutput(limit: Duration = .seconds(15), cancelLimit: Duration = .seconds(5),
+                              until done: () -> Bool) async -> Bool {
+        var deadline = ContinuousClock.now + limit
+        var cancelled = false
+        while !done() {
+            if Task.isCancelled && !cancelled {
+                cancelled = true
+                deadline = min(deadline, ContinuousClock.now + cancelLimit)
+            }
+            guard ContinuousClock.now < deadline else { return false }
+            await Task { try? await Task.sleep(for: .milliseconds(50)) }.value
+        }
+        return true
+    }
+
     /// 지정 화면의 로컬 포인트 좌표를 캡처하고 출력만 네이티브 픽셀에서 축소한다.
     func record(screen: NSScreen, rect: CGRect?, gif: Bool, preferences: Preferences, appName: String?,
                 status: (String) -> Void) async throws -> URL {
@@ -79,13 +96,11 @@ final class ScreenRecorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegat
         status(Task.isCancelled ? "취소 중" : "저장 중")
         do { try await stream.stopCapture() }
         catch { streamFailure = streamFailure ?? error }
-        try Task.checkCancellation()
         // 화면 분리·권한 해제로 스트림이 먼저 끝나도 이미 쓰인 영상은 종료 콜백이 성공하면 보존한다.
-        let deadline = ContinuousClock.now + .seconds(15)
-        while !finalized && outputFailure == nil {
-            guard ContinuousClock.now < deadline else { throw streamFailure ?? RecordingError.timeout }
-            try await Task.sleep(for: .milliseconds(50))
-        }
+        // 취소해도 쓰기가 끝난 뒤에 정리해야 임시 파일이 다시 생기지 않는다.
+        let completed = await Self.waitForOutput { finalized || outputFailure != nil }
+        try Task.checkCancellation()
+        guard completed else { throw streamFailure ?? RecordingError.timeout }
         if let outputFailure { throw outputFailure }
         let url = try await files.finish(gif: gif, baseName: name)
         saved = true

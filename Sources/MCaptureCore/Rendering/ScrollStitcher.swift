@@ -7,9 +7,11 @@ public struct ScrollRows: Sendable {
 
     init(rows: [Int]) { self.rows = rows }
 
+    /// 스크롤 막대는 내용과 다르게 움직이므로 축소한 오른쪽 끝 4열을 비교에서 뺀다. 좁은 이미지는 전체를 쓴다.
     public init?(_ image: CGImage) {
         let width = min(96, image.width)
         let stride = width * 4
+        let compared = image.width < 96 ? stride : stride - 4 * 4
         guard let context = CGContext(data: nil, width: width, height: image.height, bitsPerComponent: 8,
                                       bytesPerRow: stride, space: CGColorSpaceCreateDeviceRGB(),
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
@@ -18,7 +20,7 @@ public struct ScrollRows: Sendable {
         context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: image.height))
         rows = (0..<image.height).map { y in
             var hasher = Hasher()
-            hasher.combine(bytes: UnsafeRawBufferPointer(start: bytes.advanced(by: stride * y), count: stride))
+            hasher.combine(bytes: UnsafeRawBufferPointer(start: bytes.advanced(by: stride * y), count: compared))
             return hasher.finalize()
         }
     }
@@ -34,12 +36,24 @@ public struct ScrollRows: Sendable {
         case overlap(offset: Int, seam: Int)
     }
 
-    /// 고정 머리글·바닥글과 반복 무늬를 제외한 고유한 행의 이동량으로 후보를 만든다.
-    /// 실제 겹치는 구간에서 대부분의 행이 일치할 때만 중간에서 연결한다.
+    /// 제자리 변화로 인정하는 달라진 행의 비율 한도(1/10). 겹침 구간의 일치 기준(90%)과 같다.
+    private static let inPlaceLimit = 10
+
+    /// 아래로 이동했으면 겹침을, 같은 위치에서 일부만 바뀌었으면(늦게 그려지는 밑줄 등) 이동 없는 겹침을 돌려준다.
+    /// 이동 없는 겹침은 높이를 늘리지 않고 마지막 화면만 새 화면으로 바꾼다.
     public func match(_ next: Self) -> Match {
         let height = rows.count
         guard height == next.rows.count, height > 0 else { return .uncertain }
         if stable(comparedWith: next) { return .same }
+        if let moved = shifted(to: next) { return moved }
+        let changed = zip(rows, next.rows).filter { $0 != $1 }.count
+        return changed * Self.inPlaceLimit <= height ? .overlap(offset: 0, seam: 0) : .uncertain
+    }
+
+    /// 고정 머리글·바닥글과 반복 무늬를 제외한 고유한 행의 이동량으로 후보를 만든다.
+    /// 실제 겹치는 구간에서 대부분의 행이 일치할 때만 중간에서 연결하고, 찾지 못하면 nil
+    private func shifted(to next: Self) -> Match? {
+        let height = rows.count
         var top = 0, end = height
         while top < end && rows[top] == next.rows[top] { top += 1 }
         while end > top && rows[end - 1] == next.rows[end - 1] { end -= 1 }
@@ -59,12 +73,12 @@ public struct ScrollRows: Sendable {
         }
         let best = votes.sorted { $0.value > $1.value }
         guard let winner = best.first, winner.value >= 4,
-              winner.value > 2 * (best.dropFirst().first?.value ?? 0) else { return .uncertain }
+              winner.value > 2 * (best.dropFirst().first?.value ?? 0) else { return nil }
         let shift = winner.key
         let overlap = end - top - shift
-        guard overlap >= max(8, height / 10) else { return .uncertain }
+        guard overlap >= max(8, height / 10) else { return nil }
         let good = (top..<(end - shift)).filter { rows[$0 + shift] == next.rows[$0] }
-        guard good.count * 10 >= overlap * 9 else { return .uncertain }
+        guard good.count * 10 >= overlap * 9 else { return nil }
         return .overlap(offset: shift, seam: good[good.count / 2])
     }
 }

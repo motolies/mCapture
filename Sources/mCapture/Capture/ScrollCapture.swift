@@ -44,6 +44,10 @@ final class ScrollCapture {
     }
 
     @objc private func finish() { finished = true }
+
+    /// 대상 화면이 바뀌면 그때까지 이어붙인 결과로 끝낸다.
+    func finishEarly() { finished = true }
+
     @objc private func cancel() { cancelled = true }
 
     @objc private func resume() {
@@ -75,6 +79,7 @@ final class ScrollCapture {
     }
 
     /// 선택한 영역만 다시 읽고 두 번 연속 같은 화면이 관측된 경우만 결합한다.
+    /// 도중에 화면을 읽지 못하면 이미 이어붙인 결과를 버리지 않고 돌려준다.
     func run(_ selection: SelectionResult, includeAppWindows: Bool) async throws -> CGImage? {
         let shot = selection.shot
         guard let rect = selection.rect, var output = shot.image.cropping(to: rect),
@@ -85,6 +90,7 @@ final class ScrollCapture {
         present(screen: shot.screen, rect: rect, scale: shot.scale)
         defer { panel.orderOut(nil) }
         update(output)
+        let firstHeight = output.height
         let filter = try await frameFilter(screen: shot.screen, includeAppWindows: includeAppWindows)
         let config = SCStreamConfiguration()
         config.sourceRect = rect.applying(CGAffineTransform(scaleX: 1 / shot.scale, y: 1 / shot.scale))
@@ -96,7 +102,14 @@ final class ScrollCapture {
         while !finished && !cancelled {
             try await Task.sleep(for: .milliseconds(350))
             guard !paused && !finished && !cancelled else { continue }
-            let part = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+            let part: CGImage
+            do {
+                part = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+            } catch {
+                guard !(error is CancellationError), finished || output.height > firstHeight else { throw error }
+                Log.capture.error("스크롤 캡처 중단, 이어붙인 결과로 마침: \(error.localizedDescription, privacy: .public)")
+                break
+            }
             try Task.checkCancellation()
             let frame = SendableImage(part)
             let rows = await Task.detached(priority: .utility) { ScrollRows(frame.cgImage) }.value

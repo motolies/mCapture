@@ -58,6 +58,15 @@ struct ProductivityTests {
         #expect(WindowLayout.maximizeWindow.frame(current, in: right) == right)
     }
 
+    /// 키우려던 방향이 목표에 못 미칠 때만 다시 키운다.
+    @Test @MainActor func growthRetry() {
+        let original = CGSize(width: 800, height: 600), desired = CGSize(width: 1920, height: 1050)
+        #expect(WindowCenterer.needsGrowth(from: original, to: desired, actual: CGSize(width: 1440, height: 1050)))
+        #expect(WindowCenterer.needsGrowth(from: original, to: desired, actual: CGSize(width: 1920, height: 875)))
+        #expect(!WindowCenterer.needsGrowth(from: original, to: desired, actual: desired))
+        #expect(!WindowCenterer.needsGrowth(from: desired, to: original, actual: CGSize(width: 700, height: 500)))
+    }
+
     @Test(arguments: [10, 30]) func sustainedAlerts(seconds: Int) {
         var gate = AlertGate()
         var events = [Int]()

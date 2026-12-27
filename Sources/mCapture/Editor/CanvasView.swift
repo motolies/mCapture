@@ -534,9 +534,9 @@ final class CanvasView: FlippedView, NSTextViewDelegate, NSMenuItemValidation {
         }
     }
 
-    /// 클릭으로 고를 수 있는 주석. 그리기 도구에서는 베이스 레이어(이미지 등)를 건너뛰어 그 위에 바로 그릴 수 있게 한다
+    /// 클릭으로 고를 수 있는 주석. 그리기 도구에서는 베이스 레이어(이미지 등)와 불투명 가리기를 건너뛰어 그 위에 바로 그릴 수 있게 한다
     private var hitTestCandidates: [Annotation] {
-        state.tool == .select ? document.state.annotations : document.state.annotations.filter { !$0.isBaseLayer }
+        state.tool == .select ? document.state.annotations : document.state.annotations.filter(\.isSelectableWhileDrawing)
     }
 
     override func rightMouseDown(with event: NSEvent) {

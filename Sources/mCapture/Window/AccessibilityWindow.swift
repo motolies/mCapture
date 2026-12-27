@@ -48,6 +48,9 @@ struct AccessibilityWindow {
         return .success(window)
     }
 
+    /// 앱이 전체 화면 여부를 알려 주는지. 알려 주는 앱은 `focused(of:)`가 이미 전체 화면 창을 걸렀다
+    var reportsFullScreen: Bool { bool("AXFullScreen") != nil }
+
     /// 위치와 크기를 한 번에 읽는다 (CG 좌표)
     func frame() -> Result<CGRect, Failure> {
         position().flatMap { origin in size().map { CGRect(origin: origin, size: $0) } }

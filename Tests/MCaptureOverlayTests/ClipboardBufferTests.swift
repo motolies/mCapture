@@ -17,22 +17,57 @@ struct ClipboardBufferTests {
     @Test func limits() {
         var buffer = ClipboardBuffer(capacity: 5, countLimit: 2)
         for value in ["A", "B", "A", "C"] {
-            buffer.insert(Data(value.utf8), type: .string)
+            buffer.insert(text: value)
         }
         #expect(buffer.entries.compactMap(\.text) == ["C", "A"])
-        buffer.insert(Data(count: 5), type: .png)
-        buffer.insert(Data(count: 6), type: .tiff)
+        buffer.insert(image: .init(type: .png, data: Data(count: 5)))
+        buffer.insert(image: .init(type: .tiff, data: Data(count: 6)))
         #expect(buffer.entries.count == 1)
-        #expect(buffer.entries.first?.type == .png)
+        #expect(buffer.entries.first?.image?.type == .png)
         #expect(buffer.entries.first?.matches("이미지") == true)
         buffer.clear()
         #expect(buffer.entries.isEmpty)
     }
 
+    /// 텍스트와 이미지를 함께 보관하며 검색·용량·중복 판정에 둘 다 반영한다.
+    @Test func textWithImage() throws {
+        var buffer = ClipboardBuffer(capacity: 10)
+        let image = ClipboardBuffer.Image(type: .png, data: Data(count: 4))
+        buffer.insert(text: "매출", image: image)
+        let entry = try #require(buffer.entries.first)
+        #expect(entry.byteCount == 10)
+        #expect(entry.matches("매출") && entry.matches("이미지") && !entry.matches("비용"))
+        buffer.insert(text: "매출", image: image)
+        #expect(buffer.entries.count == 1)
+        buffer.insert(text: "매출1", image: image)
+        #expect(buffer.entries.first?.id != entry.id && buffer.entries.first?.text == "매출")
+        buffer.insert(text: "", image: image)
+        #expect(buffer.entries.count == 1 && buffer.entries.first?.text == nil)
+        buffer.insert(text: "매출")
+        #expect(buffer.entries.count == 2)
+        #expect(buffer.entries.first?.matches("이미지") == false)
+        buffer.insert(text: "")
+        #expect(buffer.entries.count == 2)
+    }
+
+    /// 다시 복사한 항목에서 텍스트와 이미지를 모두 읽을 수 있다.
+    @Test @MainActor func roundTrip() throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let image = ClipboardBuffer.Image(type: .png, data: Data([1, 2, 3]))
+        #expect(ClipboardBuffer.Entry(text: "셀", image: image).write(to: board))
+        let item = try #require(board.pasteboardItems?.first)
+        let content = ClipboardBuffer.read(item)
+        #expect(content.text == "셀" && content.image == image)
+        #expect(ClipboardBuffer.Entry(text: "글", image: nil).write(to: board))
+        let next = ClipboardBuffer.read(try #require(board.pasteboardItems?.first))
+        #expect(next.text == "글" && next.image == nil)
+    }
+
     /// 기능 비활성화와 종료가 공유하는 중단 경로는 메모리 기록을 모두 버린다.
     @Test @MainActor func stopClearsBuffer() {
         let history = ClipboardHistory()
-        history.buffer.insert(Data("임시".utf8), type: .string)
+        history.buffer.insert(text: "임시")
         history.stop()
         #expect(history.buffer.entries.isEmpty)
     }
@@ -40,7 +75,7 @@ struct ClipboardBufferTests {
     /// 기본 한도와 개별 삭제, 검색을 확인한다.
     @Test func removeAndSearch() throws {
         var buffer = ClipboardBuffer()
-        for n in 0 ... 50 { buffer.insert(Data("한글 Example \(n)".utf8), type: .string) }
+        for n in 0 ... 50 { buffer.insert(text: "한글 Example \(n)") }
         #expect(buffer.entries.count == 50)
         let newest = try #require(buffer.entries.first)
         #expect(newest.matches("한글 example 50"))

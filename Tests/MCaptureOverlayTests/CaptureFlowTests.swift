@@ -30,10 +30,30 @@ struct CaptureFlowTests {
         coordinator.scrollCapture()
         coordinator.record(gif: true, fullscreen: true)
         #expect(requests == 2)
-        #expect(coordinator.isCapturing)
+        #expect(coordinator.isCapturing && coordinator.blocksGestures)
         coordinator.screenChanged()
         for _ in 0..<100 where coordinator.isCapturing { try await Task.sleep(for: .milliseconds(5)) }
         #expect(!coordinator.isCapturing && !coordinator.hasRecording)
+    }
+
+    /// 선택·카운트다운 단계만 제스처를 막고 녹화·스크롤 캡처 중에는 허용한다.
+    @Test @MainActor func gestureBlocking() {
+        #expect(!CaptureCoordinator.blocksGestures(isCapturing: false, isRecording: false, isScrolling: false))
+        #expect(CaptureCoordinator.blocksGestures(isCapturing: true, isRecording: false, isScrolling: false))
+        #expect(!CaptureCoordinator.blocksGestures(isCapturing: true, isRecording: true, isScrolling: false))
+        #expect(!CaptureCoordinator.blocksGestures(isCapturing: true, isRecording: false, isScrolling: true))
+    }
+
+    /// 대상 화면의 구성이 그대로면 다른 화면이 늘거나 줄어도 유지로 판정한다.
+    @Test func activeDisplay() {
+        let frame = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let target = CaptureDisplay(id: 1, frame: frame, scale: 2)
+        let other = CaptureDisplay(id: 2, frame: frame.offsetBy(dx: 1440, dy: 0), scale: 1)
+        #expect(target.remains(in: [target]))
+        #expect(target.remains(in: [other, target]))
+        #expect(!target.remains(in: [other]))
+        #expect(!target.remains(in: [CaptureDisplay(id: 1, frame: frame, scale: 1)]))
+        #expect(!target.remains(in: [CaptureDisplay(id: 1, frame: frame.offsetBy(dx: 1, dy: 0), scale: 2)]))
     }
 
     /// 취소 시 다음 초로 넘어가거나 출력을 허용하지 않는다.

@@ -1,17 +1,43 @@
 import AppKit
 import MCaptureCore
 
+/// 녹화·스크롤 캡처가 읽고 있는 화면의 구성
+struct CaptureDisplay: Equatable {
+    let id: CGDirectDisplayID
+    let frame: CGRect
+    let scale: CGFloat
+
+    /// 다른 화면이나 Dock만 바뀌고 이 화면의 위치·크기·배율은 그대로인지 판정한다.
+    func remains(in displays: [CaptureDisplay]) -> Bool { displays.contains(self) }
+}
+
+extension CaptureDisplay {
+    /// 디스플레이 번호를 알 수 없는 화면은 추적하지 않는다.
+    @MainActor
+    init?(_ screen: NSScreen) {
+        guard let id = screen.displayID else { return nil }
+        self.init(id: id, frame: screen.frame, scale: screen.backingScaleFactor)
+    }
+}
+
 /// 캡처 → 선택 → 캡처 후 동작(복사·저장·에디터)까지의 흐름을 조정한다
 @MainActor
 final class CaptureCoordinator {
     private let preferences: Preferences
     private let exporter: Exporter
     private let ensurePermission: @MainActor () -> Bool
-    /// 캡처 흐름이 진행 중인지. 제스처 서비스가 이 동안 동작을 실행하지 않는다
+    /// 캡처 흐름이 진행 중인지. 이 동안 다른 캡처를 시작하지 않는다
     private(set) var isCapturing = false
+    /// 제스처 서비스가 동작을 실행하지 않아야 하는지
+    var blocksGestures: Bool {
+        Self.blocksGestures(isCapturing: isCapturing, isRecording: recorder?.phase == .recording, isScrolling: scroller != nil)
+    }
     var recordingStatus: ((String?) -> Void)?
     private var recorder: ScreenRecorder?
     var hasRecording: Bool { recorder != nil }
+    private var scroller: ScrollCapture?
+    /// 진행 중인 녹화·스크롤 캡처의 대상 화면
+    private var activeDisplay: CaptureDisplay?
     private var lastRegion: CaptureRegion?
     private var captureTask: Task<Void, Never>?
     private var editors: [EditorWindowController] = []
@@ -34,10 +60,18 @@ final class CaptureCoordinator {
         }
     }
 
+    /// 선택 오버레이와 카운트다운에서만 제스처를 막고, 사용자가 다른 앱을 쓰는 녹화·스크롤 캡처 중에는 허용한다.
+    static func blocksGestures(isCapturing: Bool, isRecording: Bool, isScrolling: Bool) -> Bool {
+        isCapturing && !isRecording && !isScrolling
+    }
+
     /// 디스플레이가 바뀌면 응답 대기 중인 재캡처도 무효로 한다.
+    /// 녹화·스크롤 캡처는 대상 화면이 그대로면 계속하고, 바뀌었으면 그때까지의 결과를 남기고 끝낸다.
     func screenChanged() {
         lastRegion = nil
+        if let activeDisplay, activeDisplay.remains(in: NSScreen.screens.compactMap { CaptureDisplay($0) }) { return }
         if hasRecording { stopRecording() }
+        else if let scroller { scroller.finishEarly() }
         else { captureTask?.cancel() }
     }
 
@@ -79,8 +113,15 @@ final class CaptureCoordinator {
     /// 수동으로 스크롤하는 동안 원래 앱에 포커스를 두고 최종 결과만 편집기로 보낸다.
     func scrollCapture() {
         run {
-            guard let selection = try await self.select(opensEditor: false),
-                  let image = try await ScrollCapture().run(selection, includeAppWindows: self.preferences.includeAppWindows) else { return }
+            guard let selection = try await self.select(opensEditor: false) else { return }
+            let scroller = ScrollCapture()
+            self.scroller = scroller
+            self.activeDisplay = CaptureDisplay(selection.shot.screen)
+            defer {
+                self.scroller = nil
+                self.activeDisplay = nil
+            }
+            guard let image = try await scroller.run(selection, includeAppWindows: self.preferences.includeAppWindows) else { return }
             self.openEditor(CaptureDocument(image: image, scale: selection.shot.scale, sourceAppName: selection.appName),
                             screen: selection.shot.screen)
         }
@@ -109,9 +150,11 @@ final class CaptureCoordinator {
             try Task.checkCancellation()
             let recorder = ScreenRecorder()
             self.recorder = recorder
+            self.activeDisplay = CaptureDisplay(screen)
             self.recordingStatus?("준비 중")
             defer {
                 self.recorder = nil
+                self.activeDisplay = nil
                 self.recordingStatus?(nil)
             }
             try await self.countdown(gif ? "GIF 녹화" : "화면 녹화", seconds: self.preferences.recordingCountdown, screen: screen)

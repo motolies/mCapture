@@ -72,7 +72,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         gestures.onAction = { [weak self] binding in self?.performGesture(binding) }
         // 캡처 오버레이나 대화상자(열기 패널·권한 안내)가 떠 있으면 제스처로 또 열지 않는다
-        gestures.shouldIgnoreActions = { [weak self] in self?.coordinator.isCapturing == true || NSApp.modalWindow != nil }
+        gestures.shouldIgnoreActions = { [weak self] in self?.coordinator.blocksGestures == true || NSApp.modalWindow != nil }
         gestures.start()
 
         // 인식 실패한 디스플레이가 이미 꽂힌 채로 앱이 시작됐을 수 있다

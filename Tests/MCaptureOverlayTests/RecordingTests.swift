@@ -46,6 +46,22 @@ struct RecordingTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: files.folder.path).isEmpty)
     }
 
+    /// 이미 취소된 작업도 파일 쓰기 완료를 기다리고, 완료되지 않으면 취소 한도에서 끝낸다.
+    @Test @MainActor func waitsAfterCancel() async {
+        let task = Task { @MainActor in
+            withUnsafeCurrentTask { $0?.cancel() }
+            var checks = 0
+            let completed = await ScreenRecorder.waitForOutput {
+                checks += 1
+                return checks > 3
+            }
+            let expired = await ScreenRecorder.waitForOutput(cancelLimit: .milliseconds(100)) { false }
+            return (completed, expired, checks)
+        }
+        let result = await task.value
+        #expect(result.0 && !result.1 && result.2 == 4)
+    }
+
     /// 실제 H.264 비디오를 만든 뒤 MP4 보존·GIF 이미지 수와 임시 파일 정리를 확인한다.
     @Test(arguments: [true, false])
     func completes(gif: Bool) async throws {
@@ -88,6 +104,8 @@ struct RecordingTests {
             let address = try #require(CVPixelBufferGetBaseAddress(pixel))
             memset(address, Int32(frame * 90), CVPixelBufferGetDataSize(pixel))
             CVPixelBufferUnlockBaseAddress(pixel, [])
+            // 인코더가 앞 프레임을 처리하는 동안 추가하면 예외로 테스트 프로세스가 종료된다.
+            while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(5)) }
             try #require(adaptor.append(pixel, withPresentationTime: CMTime(value: Int64(frame), timescale: 10)))
         }
         writer.endSession(atSourceTime: CMTime(value: 3, timescale: 10))

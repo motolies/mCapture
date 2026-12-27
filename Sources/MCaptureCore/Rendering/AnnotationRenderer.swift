@@ -67,6 +67,8 @@ public enum AnnotationRenderer {
             ctx.interpolationQuality = .high
             DocumentRenderer.drawImage(image.cgImage, in: rect, ctx: ctx)
 
+        case .redact(let rect, .solid):
+            RedactionCache.drawSolid(rect, in: ctx)
         case .redact(let rect, let mode):
             redactions?.draw(rect, mode: mode, size: style.size, pointScale: pointScale, in: ctx)
         }

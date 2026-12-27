@@ -81,6 +81,11 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate {
         window.makeFirstResponder(canvas)
     }
 
+    /// 명령 팔레트와 제스처도 툴바와 동일한 편집 결과를 읽는다.
+    func recognize(privacy: Bool) {
+        canvas.recognizeOutput(privacy: privacy)
+    }
+
     func windowWillClose(_ notification: Notification) {
         onClose?(self)
     }

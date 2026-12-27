@@ -146,6 +146,7 @@ enum SettingsTab: String, CaseIterable {
 struct GeneralSettingsView: View {
     @ObservedObject var model: SettingsModel
     @ObservedObject var updates: UpdateController
+    @AppStorage(Preferences.Key.clipboardEnabled) private var clipboardEnabled = false
     @AppStorage(Preferences.Key.updateAutoCheck) private var updateAutoCheck = true
 
     var body: some View {
@@ -154,6 +155,13 @@ struct GeneralSettingsView: View {
                 Toggle("로그인 시 실행", isOn: Binding(get: { model.launchAtLogin }, set: { model.setLaunchAtLogin($0) }))
             }
 
+            Section("클립보드") {
+                Toggle("클립보드 히스토리", isOn: $clipboardEnabled)
+                    .onChange(of: clipboardEnabled) { ClipboardHistory.shared.settingsChanged() }
+                Text("텍스트와 이미지를 최대 50개, 100MB까지 메모리에 보관합니다. 민감 표시가 없는 비밀번호도 포함될 수 있습니다. 끄거나 종료하면 모두 지웁니다.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            HotKeySettingsSection(model: model, actions: [.commandPalette, .clipboardHistory])
             Section("권한") {
                 LabeledContent("화면 기록") {
                     HStack {
@@ -169,7 +177,7 @@ struct GeneralSettingsView: View {
                         Button("시스템 설정 열기") { AccessibilityPermission.request() }
                     }
                 }
-                Text("화면 기록은 캡처, 텍스트 인식, 컬러 피커에 필요합니다. \(AccessibilityPermission.settingsItemName)은 창 가운데로 이동과 제스처의 키 조합 보내기에 필요하고, 허용하면 다시 실행하지 않아도 반영됩니다.")
+                Text("화면 기록은 캡처, 텍스트 인식, 컬러 피커에 필요합니다. \(AccessibilityPermission.settingsItemName)은 창 관리와 제스처의 키 조합 보내기에 필요하고, 허용하면 다시 실행하지 않아도 반영됩니다.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -227,6 +235,9 @@ struct GeneralSettingsView: View {
 /// 캡처 탭: 저장, 캡처 후 동작, 에디터, 캡처 단축키. 단순 값은 Preferences와 같은 UserDefaults 키에 바로 저장된다
 struct CaptureSettingsView: View {
     @ObservedObject var model: SettingsModel
+    @AppStorage(Preferences.Key.historyEnabled) private var history = true
+    @AppStorage(Preferences.Key.historyIndexing) private var indexing = true
+    @AppStorage(Preferences.Key.recordingCountdown) private var countdown = 3
     @AppStorage(Preferences.Key.saveFolder) private var saveFolder = Preferences.Default.saveFolder
     @AppStorage(Preferences.Key.fileNameTemplate) private var fileNameTemplate = FileNaming.defaultTemplate
     @AppStorage(Preferences.Key.afterCaptureCopy) private var afterCopy = true
@@ -263,6 +274,20 @@ struct CaptureSettingsView: View {
                 fileNamePreview
             }
 
+            Section("캡처 히스토리") {
+                Toggle("최근 저장 이미지 100개 기록", isOn: $history)
+                    .onChange(of: history) { CaptureHistory.shared.settingsChanged() }
+                Toggle("이 Mac에서 이미지 속 글자와 QR 코드 색인", isOn: $indexing)
+                    .disabled(!history)
+                    .onChange(of: indexing) { CaptureHistory.shared.settingsChanged() }
+                Text("색인을 끄면 인식한 글자를 지웁니다. 파일 경로와 시각은 히스토리에서 지울 수 있습니다.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("화면 녹화 · GIF") {
+                Picker("녹화 시작 전 대기", selection: $countdown) {
+                    ForEach([0, 3, 5, 10], id: \.self) { Text($0 == 0 ? "즉시" : "\($0)초").tag($0) }
+                }
+            }
             Section("캡처 대상") {
                 Toggle("mCapture 창도 캡처에 포함", isOn: $includeAppWindows)
                 Text("에디터, 설정, 고정 이미지 등 mCapture 창을 포함합니다. 텍스트 인식과 컬러 피커에도 적용됩니다.")
@@ -291,7 +316,7 @@ struct CaptureSettingsView: View {
             }
 
             // 파일 찾기(파일 찾기 탭)·창 가운데로 이동(일반 탭) 외의 동작은 모두 이 탭에 둔다 (새 동작도 따로 정하지 않으면 여기에 나온다)
-            HotKeySettingsSection(model: model, actions: HotKeyCenter.Action.allCases.filter { $0 != .findFile && $0 != .centerWindow })
+            HotKeySettingsSection(model: model, actions: [.area, .recapture, .fullscreen, .window, .ocr, .color])
         }
         .formStyle(.grouped)
         .frame(width: SettingsTab.contentWidth)

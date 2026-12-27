@@ -34,6 +34,9 @@ final class FindFilePanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, 
 
     /// (검색어, 한글 조합 중인지)
     var onQueryChange: ((String, Bool) -> Void)?
+    private var navigatingResults = false
+    /// 닫은 패널을 AppKit이 잠시 보유해도 현재 연결된 미리보기만 대상으로 삼는다.
+    private var preview: FilePreview? { childWindows?.first { $0 is FilePreview } as? FilePreview }
     var onOpen: ((SearchHit) -> Void)?
     /// Finder에서 보기 (체크가 있으면 체크한 경로들)
     var onReveal: (([String]) -> Void)?
@@ -120,7 +123,7 @@ final class FindFilePanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, 
         }
         if banner?.canUndo == true { return ["⌘Z 되돌리기", "↩ 열기", "⇥ 체크", "⌘F 필터"] }
         return selection.isEmpty
-            ? ["↩ 열기", "⌘↩ Finder에서 보기", "⌘C 경로 복사", "⇥ 체크", "⌘F 필터"]
+            ? ["↩ 열기", "⌘Y 미리보기", "⌘↩ Finder에서 보기", "⌘C 경로 복사", "⇥ 체크", "⌘F 필터"]
             : ["⇥ 체크", "⌘⌫ 휴지통", "⇧↓ 이어서 체크", "⇧⌘A 모두 체크", "⌥⌘A 해제"]
     }
 
@@ -220,6 +223,7 @@ final class FindFilePanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, 
         tableView.dataSource = self
         tableView.delegate = self
         tableView.target = self
+        tableView.action = #selector(selectResult)
         tableView.doubleAction = #selector(openClickedRow)
         tableView.onModifiedClick = { [weak self] row, modifiers in
             self?.modifiedClick(row: row, modifiers: modifiers) ?? false
@@ -463,6 +467,7 @@ final class FindFilePanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, 
     /// 커서가 있는 화면의 가운데 위쪽에 띄우고 검색어를 전체 선택한다 (바로 타이핑하면 칩까지 바뀐다)
     /// activate가 false면 앱을 활성화하지 않고 띄우기만 한다 (개발용 시험: 키 창이 아니라 다른 앱을 눌러도 닫히지 않음)
     func present(on screen: NSScreen?, activate: Bool = true) {
+        navigatingResults = false
         if let area = (screen ?? NSScreen.underMouse ?? NSScreen.main)?.visibleFrame {
             let maxHeight = Metrics.searchHeight + 1 + CGFloat(Metrics.maxVisibleRows) * Metrics.rowHeight
                 + 1 + Metrics.barHeight + Metrics.statusHeight
@@ -531,9 +536,46 @@ final class FindFilePanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, 
     // 선택을 delta만큼 옮긴다 (끝에서 멈춤)
     private func moveSelection(by delta: Int) {
         guard !hits.isEmpty else { return }
+        navigatingResults = true
         let row = max(0, min(hits.count - 1, tableView.selectedRow + delta))
         tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
         tableView.scrollRowToVisible(row)
+    }
+
+    @objc private func selectResult() {
+        navigatingResults = tableView.clickedRow >= 0
+    }
+
+    /// 검색어를 입력 중일 때 공백과 한글 조합을 가로채지 않는다.
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, card == nil,
+           event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+           !fieldEditor.hasMarkedText() {
+            if event.keyCode == 49, selectedHit != nil, navigatingResults || preview != nil {
+                if !event.isARepeat { togglePreview() }
+                return
+            }
+            if event.keyCode == 53, let preview {
+                preview.close()
+                return
+            }
+            if ![125, 126, 116, 121].contains(event.keyCode) { navigatingResults = false }
+            preview?.close()
+        }
+        if event.type == .leftMouseDown { navigatingResults = false }
+        super.sendEvent(event)
+    }
+
+    /// 미리보기를 닫아도 부모 검색창의 키 상태는 바뀌지 않는다.
+    private func togglePreview() {
+        if let preview { preview.close(); return }
+        guard let hit = selectedHit, let panel = FilePreview(url: URL(fileURLWithPath: hit.path), owner: self) else { return }
+        panel.orderFront(nil)
+    }
+
+    override func orderOut(_ sender: Any?) {
+        preview?.close()
+        super.orderOut(sender)
     }
 
     @objc private func openClickedRow() {
@@ -612,6 +654,7 @@ final class FindFilePanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, 
 
     // ⌘클릭은 그 줄 체크 뒤집기, ⇧클릭은 기준 줄부터 그 줄까지 체크
     private func modifiedClick(row: Int, modifiers: NSEvent.ModifierFlags) -> Bool {
+        navigatingResults = true
         if modifiers.contains(.shift), let anchor = checkAnchor, hits.indices.contains(anchor) {
             let range = min(anchor, row)...max(anchor, row)
             onCheck?(range.map { hits[$0] }, true)
@@ -782,6 +825,7 @@ final class FindFilePanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, 
 
     // 글자가 바뀌면: 커서가 끝에 있고 조합 중이 아니면 다 친 필터 항을 칩으로 옮긴 뒤 검색어를 알린다
     private func fieldChanged(_ text: String, composing: Bool) {
+        navigatingResults = false
         if selectedChip != nil {
             selectedChip = nil
             updateChipSelection()
@@ -1136,6 +1180,8 @@ final class FindFilePanel: NSPanel, NSTextFieldDelegate, NSTableViewDataSource, 
         }
         guard modifiers == .command else { return false }
         switch keyCode {
+        case 16:
+            if !isRepeat { togglePreview() }
         case 36, 76:
             let paths = targetPaths
             if !paths.isEmpty { onReveal?(paths) }

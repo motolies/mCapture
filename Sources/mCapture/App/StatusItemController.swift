@@ -12,7 +12,8 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     /// 전역 단축키가 있는 동작의 메뉴 항목. 메뉴를 열 때 단축키를 제목 옆에 표시한다
     private let hotkeyItems: [(action: HotKeyCenter.Action, item: ClosureMenuItem)]
     /// 잠자기 방지 켜기·끄기. 켜져 있으면 체크 표시
-    private lazy var sleepItem = ClosureMenuItem("잠자기 방지", modifiers: []) { [weak self] in self?.toggleSleepPrevention() }
+    private let sleepItem = NSMenuItem(title: "잠자기 방지", action: nil, keyEquivalent: "")
+    private var recordingItems: [NSMenuItem] = []
     /// 인식 실패한 외부 디스플레이를 고르는 하위 메뉴. 열 때마다 스스로 항목을 다시 만든다
     private let displayRecovery = DisplayRecoveryMenu()
     /// 메뉴 맨 위의 업데이트 안내와 구분선. 알릴 것이 있을 때만 보인다
@@ -39,20 +40,55 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         menu.autoenablesItems = false
         menu.addItem(updateItem)
         menu.addItem(updateSeparator)
-        for (action, item) in hotkeyItems {
-            // 캡처 동작 | 파일 찾기 | 창 가운데로 이동 사이를 나눈다
-            if action == .findFile || action == .centerWindow { menu.addItem(.separator()) }
-            menu.addItem(item)
+        func item(_ action: AppAction) -> NSMenuItem {
+            if let registered = hotkeyItems.first(where: { $0.action.appAction == action }) { return registered.item }
+            return ClosureMenuItem(action.title, modifiers: []) { perform(action) }
         }
+        func group(_ title: String, _ actions: [AppAction]) -> NSMenuItem {
+            let parent = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            let submenu = NSMenu(title: title)
+            actions.map(item).forEach(submenu.addItem)
+            parent.submenu = submenu
+            return parent
+        }
+        recordingItems = [item(.stopRecording), item(.cancelRecording), .separator()]
+        for control in recordingItems {
+            control.isHidden = true
+            menu.addItem(control)
+        }
+        menu.addItem(item(.captureArea))
+        menu.addItem(item(.recapture))
+        menu.addItem(item(.captureFullscreen))
+        menu.addItem(item(.captureWindow))
+        let advanced = group("고급 캡처", [.scrollCapture])
+        advanced.submenu?.insertItem(group("지연 캡처", [.delay3, .delay5, .delay10]), at: 0)
+        advanced.submenu?.addItem(group("화면 녹화 · GIF", [.recordArea, .recordScreen, .gifArea, .gifScreen]))
+        menu.addItem(advanced)
+        menu.addItem(item(.recognizeText))
+        menu.addItem(item(.pickColor))
         menu.addItem(.separator())
-        menu.addItem(ClosureMenuItem("이미지 열기…", modifiers: []) { perform(.openImage) })
-        menu.addItem(ClosureMenuItem("저장 폴더 열기", modifiers: []) { perform(.openSaveFolder) })
+        menu.addItem(item(.captureHistory))
+        menu.addItem(group("이미지 도구", [.openImage, .blankCanvas, .stitchImages, .compareImages]))
+        menu.addItem(item(.findFile))
+        menu.addItem(item(.clipboardHistory))
+        menu.addItem(item(.commandPalette))
+        menu.addItem(group("창 관리", WindowLayout.allCases.compactMap { AppAction(rawValue: $0.rawValue) }))
+        let sleepMenu = NSMenu(title: "잠자기 방지")
+        let modes: [AppAction] = [.sleep30, .sleep60, .sleep120, .sleepUntil, .sleepAlways, .sleepOff]
+        modes.map(item).forEach(sleepMenu.addItem)
+        sleepItem.submenu = sleepMenu
+        sleepPreventer.onChange = { [weak self] in
+            guard let self else { return }
+            if self.sleepPreventer.isActive { self.updateSleepTitle() }
+            else { self.updateAppearance() }
+        }
+        menu.addItem(sleepItem)
+        menu.addItem(displayRecovery.item)
+        menu.addItem(.separator())
+        menu.addItem(item(.openSaveFolder))
         menu.addItem(ClosureMenuItem("설정…", keyEquivalent: ",") { perform(.showSettings) })
         checkUpdateItem.isHidden = !updates.isEnabled
         menu.addItem(checkUpdateItem)
-        menu.addItem(.separator())
-        menu.addItem(sleepItem)
-        menu.addItem(displayRecovery.item)
         menu.addItem(.separator())
         menu.addItem(ClosureMenuItem("\(AppVariant.current.displayName) 종료") { NSApp.terminate(nil) })
         statusItem.menu = menu
@@ -70,9 +106,49 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         updateAppearance()
     }
 
+    /// 녹화 중에는 중지·취소를 최상단으로 올리고 메뉴바에도 경과 시간을 표시한다.
+    func showRecording(_ label: String?) {
+        for control in recordingItems { control.isHidden = label == nil }
+        statusItem.length = label == nil ? NSStatusItem.squareLength : NSStatusItem.variableLength
+        statusItem.button?.imagePosition = label == nil ? .imageOnly : .imageLeading
+        statusItem.button?.title = label.map { " ● " + $0 } ?? ""
+    }
+
+    func showDisplayRecovery() {
+        displayRecovery.item.submenu?.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+    }
+
+    func startSleepTimer(minutes: Int) {
+        setSleepPrevention(true, until: Date().addingTimeInterval(Double(minutes * 60)))
+    }
+
+    func chooseSleepDeadline() {
+        let picker = NSDatePicker(frame: NSRect(x: 0, y: 0, width: 280, height: 28))
+        picker.datePickerElements = [.yearMonthDay, .hourMinute]
+        picker.datePickerStyle = .textFieldAndStepper
+        picker.minDate = Date()
+        picker.dateValue = Date().addingTimeInterval(3600)
+        let alert = NSAlert()
+        alert.messageText = "잠자기 방지 종료 시각"
+        alert.accessoryView = picker
+        alert.addButton(withTitle: "시작")
+        alert.addButton(withTitle: "취소")
+        NSApp.activate()
+        if alert.runModal() == .alertFirstButtonReturn {
+            setSleepPrevention(true, until: picker.dateValue)
+        }
+    }
+
+    private func updateSleepTitle() {
+        if let end = sleepPreventer.deadline {
+            sleepItem.title = "잠자기 방지 · " + SleepPreventer.remaining(until: end) + " 남음"
+        }
+    }
+
     /// 잠자기 방지를 켜거나 끄고 아이콘에 반영한다. 켜지 못하면 알린다
-    func setSleepPrevention(_ active: Bool) {
-        if !sleepPreventer.setActive(active) {
+    func setSleepPrevention(_ active: Bool, until date: Date? = nil) {
+        let success = active ? sleepPreventer.start(until: date) : sleepPreventer.setActive(false)
+        if !success {
             ToastPanel.show("잠자기 방지를 켜지 못했습니다", systemImage: "exclamationmark.triangle.fill")
         }
         updateAppearance()
@@ -110,6 +186,8 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     private func updateAppearance() {
         let active = sleepPreventer.isActive
         sleepItem.state = active ? .on : .off
+        sleepItem.title = active ? "잠자기 방지 · 무기한" : "잠자기 방지"
+        if active { updateSleepTitle() }
         guard let button = statusItem.button else { return }
         // 개발 빌드는 사용 중인 앱과 메뉴바에서 구분되도록 다른 아이콘을 쓴다
         let symbol = AppVariant.current == .dev ? "hammer" : "camera.viewfinder"

@@ -34,7 +34,12 @@ public struct EditState: Equatable, Sendable {
     /// id에 해당하는 주석을 교체한다. 없으면 아무것도 하지 않는다
     public mutating func replace(_ annotation: Annotation) {
         guard let index = annotations.firstIndex(where: { $0.id == annotation.id }) else { return }
-        annotations[index] = annotation
+        if annotations[index].isSolidMask != annotation.isSolidMask {
+            annotations.remove(at: index)
+            add(annotation)
+        } else {
+            annotations[index] = annotation
+        }
     }
 
     public mutating func remove(id: UUID) {
@@ -46,11 +51,13 @@ public struct EditState: Equatable, Sendable {
         annotations.removeAll { ids.contains($0.id) }
     }
 
-    /// 주석을 추가한다. 베이스 레이어(이미지 등)는 일반 주석 아래에서 맨 위, 일반 주석은 전체 맨 위에 둔다
+    /// 베이스 레이어, 일반 주석, 불투명 가리기 순으로 각 그룹의 맨 위에 추가한다.
     public mutating func add(_ annotation: Annotation) {
         if annotation.isBaseLayer {
             let index = annotations.lastIndex(where: \.isBaseLayer).map { $0 + 1 } ?? 0
             annotations.insert(annotation, at: index)
+        } else if !annotation.isSolidMask, let firstMask = annotations.firstIndex(where: \.isSolidMask) {
+            annotations.insert(annotation, at: firstMask)
         } else {
             annotations.append(annotation)
         }

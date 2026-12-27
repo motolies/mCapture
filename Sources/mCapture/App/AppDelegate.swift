@@ -8,6 +8,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let sleepPreventer = SleepPreventer()
     private lazy var exporter = Exporter(preferences: preferences)
     private lazy var coordinator = CaptureCoordinator(preferences: preferences, exporter: exporter)
+    private lazy var palette = CommandPalette()
+    private lazy var imageTools = ImageTools(exporter: exporter) { [weak self] image in
+        _ = self?.coordinator.openEditor(CaptureDocument(image: image, scale: 1), screen: nil)
+    }
     private lazy var settings = SettingsWindowController(findFile: fileFinder, gestures: gestures, updates: updates)
     private lazy var fileFinder = FindFileController(preferences: preferences, exporter: exporter)
     private lazy var systemMonitor = SystemMonitorController(preferences: preferences)
@@ -16,7 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let termination = TerminationRace()
     /// 종료가 확정되면 새 버전으로 다시 연다
     private var relaunchesAfterTermination = false
-    /// 종료 절차가 시작됐는지 (한 번 시작하면 되돌리지 않는다)
+    /// 녹화 종료를 취소하면 다시 동작을 받을 수 있다.
     private var isTerminating = false
     private var statusItem: StatusItemController?
     // 실행이 끝나기 전에 받은 URL. 실행을 마치면 nil
@@ -28,6 +32,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem = StatusItemController(preferences: preferences, sleepPreventer: sleepPreventer, updates: updates) { [weak self] action in
             self?.perform(action)
         }
+
+        coordinator.recordingStatus = { [weak self] in self?.statusItem?.showRecording($0) }
+        CaptureHistory.shared.settingsChanged()
+        ClipboardHistory.shared.settingsChanged()
 
         // 메뉴바 아이콘 다음에 만들어 왼쪽에 CPU·MEM 항목이 놓인다
         systemMonitor.start()
@@ -79,6 +87,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidChangeScreenParameters(_ notification: Notification) {
+        coordinator.screenChanged()
         refreshCapturePreparation(notification)
         // 디스플레이가 연결됐을 수 있다. 자동 복구가 켜져 있으면 인식 실패한 연결을 찾아 복구한다
         DisplayRecovery.scheduleAutomaticCheck()
@@ -105,7 +114,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// 제스처는 먼저 멈춘다 (저장을 기다리는 동안 제스처가 캡처를 시작하지 않게)
     /// 다시 시작 요청이 있었으면 종료가 확정된 이때 다시 여는 도우미를 띄운다
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard !isTerminating else { return .terminateLater }
         isTerminating = true
+        Task {
+            guard await coordinator.prepareToQuit() else {
+                relaunchesAfterTermination = false
+                isTerminating = false
+                NSApp.reply(toApplicationShouldTerminate: false)
+                return
+            }
+            finishTermination()
+        }
+        return .terminateLater
+    }
+
+    /// 녹화 저장을 마친 뒤에만 파일 색인의 종료 제한 시간을 적용한다.
+    private func finishTermination() {
+        ClipboardHistory.shared.stop()
         gestures.stop()
         let fileFinder = fileFinder
         systemMonitor.stop()
@@ -115,7 +140,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if self?.relaunchesAfterTermination == true { AppRelauncher.relaunchAfterExit() }
             NSApp.reply(toApplicationShouldTerminate: true)
         })
-        return .terminateLater
     }
 
     /// 평소 종료와 같은 길로 끝낸 뒤 새 버전으로 다시 연다
@@ -145,14 +169,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// 메뉴·전역 단축키·URL·제스처가 함께 쓰는 동작 실행. 동작을 실제 객체로 분기하는 유일한 곳
     func perform(_ action: AppAction) {
+        guard !isTerminating else { return }
         switch action {
+        case .recapture: coordinator.recapture()
+        case .delay3: coordinator.delayed(seconds: 3)
+        case .delay5: coordinator.delayed(seconds: 5)
+        case .delay10: coordinator.delayed(seconds: 10)
+        case .scrollCapture: coordinator.scrollCapture()
+        case .recordArea: coordinator.record(gif: false, fullscreen: false)
+        case .recordScreen: coordinator.record(gif: false, fullscreen: true)
+        case .gifArea: coordinator.record(gif: true, fullscreen: false)
+        case .gifScreen: coordinator.record(gif: true, fullscreen: true)
+        case .stopRecording: coordinator.stopRecording()
+        case .cancelRecording: coordinator.cancelRecording()
+        case .editorOCR, .privacyMasks:
+            guard let editor = NSApp.mainWindow?.windowController as? EditorWindowController else {
+                ToastPanel.show("편집기에서 이미지를 먼저 열어 주세요", systemImage: "photo")
+                return
+            }
+            editor.recognize(privacy: action == .privacyMasks)
+        case .captureHistory:
+            CaptureHistory.shared.show(exporter: exporter, open: { [weak self] in self?.coordinator.open(fileURL: $0) },
+                compare: { [weak self] in self?.imageTools.compare(urls: $0) },
+                pin: { [weak self] in self?.coordinator.pin($0, screen: nil) })
+        case .stitchImages: imageTools.stitch()
+        case .compareImages: imageTools.compare(urls: [])
+        case .clipboardHistory: ClipboardHistory.shared.show()
+        case .commandPalette:
+            let available = AppAction.allCases.filter {
+                switch $0 {
+                case .commandPalette: false
+                case .checkUpdate: updates.isEnabled
+                case .stopRecording, .cancelRecording: coordinator.hasRecording
+                default: true
+                }
+            }
+            palette.show(actions: available) { [weak self] in self?.perform($0) }
+        case .displayRecovery: statusItem?.showDisplayRecovery()
+        case .checkUpdate: updates.checkNow()
+        case .sleep30: statusItem?.startSleepTimer(minutes: 30)
+        case .sleep60: statusItem?.startSleepTimer(minutes: 60)
+        case .sleep120: statusItem?.startSleepTimer(minutes: 120)
+        case .sleepUntil: statusItem?.chooseSleepDeadline()
+        case .sleepAlways: statusItem?.setSleepPrevention(true)
+        case .sleepOff: statusItem?.setSleepPrevention(false)
         case .captureArea: coordinator.captureArea()
         case .captureFullscreen: coordinator.captureFullscreen()
         case .captureWindow: coordinator.captureWindow()
         case .recognizeText: coordinator.recognizeText()
         case .pickColor: coordinator.pickColor()
         case .findFile: fileFinder.toggle()
-        case .centerWindow: WindowCenterer.centerFocusedWindowOnMouseScreen()
+        case .centerWindow, .leftHalf, .rightHalf, .topHalf, .bottomHalf, .topLeft, .topRight,
+             .bottomLeft, .bottomRight, .maximizeWindow, .nextDisplay:
+            if let layout = WindowLayout(rawValue: action.rawValue) {
+                WindowCenterer.centerFocusedWindowOnMouseScreen(layout)
+            }
         case .openImage: coordinator.openWithPanel()
         case .openSaveFolder: exporter.openSaveFolder()
         case .showSettings: settings.present()

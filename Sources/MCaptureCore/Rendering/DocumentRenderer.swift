@@ -48,7 +48,7 @@ public enum DocumentRenderer {
         ctx.setShouldAntialias(true)
         let redactions = RedactionCache(source: image)
         for (index, annotation) in state.annotations.enumerated() {
-            if case .redact = annotation.shape {
+            if case .redact = annotation.shape, !annotation.isSolidMask {
                 guard redactions.updateBaseLayers(Array(state.annotations[..<index]), pointScale: scale) else { return nil }
             }
             AnnotationRenderer.draw(annotation, in: ctx, pointScale: scale, redactions: redactions)

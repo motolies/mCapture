@@ -11,6 +11,7 @@ import SwiftUI
 @MainActor
 final class SystemMonitorController: NSObject, NSPopoverDelegate {
     private let preferences: Preferences
+    private let alerts = SystemAlerts()
     let monitor = SystemMonitor()
     let networkMonitor = NetworkMonitor()
     private var networkItem: MonitorStatusItem?
@@ -24,6 +25,7 @@ final class SystemMonitorController: NSObject, NSPopoverDelegate {
     private var outsideClickMonitor: Any?
 
     private static let observedKeys = [
+        Preferences.Key.systemAlerts,
         Preferences.Key.monitorCPUVisible, Preferences.Key.monitorMemoryVisible, Preferences.Key.monitorNetworkVisible,
         Preferences.Key.monitorNetworkPerSecond, Preferences.Key.monitorNetworkAlert,
         Preferences.Key.monitorNetworkThreshold, Preferences.Key.monitorNetworkThresholdUnit,
@@ -62,7 +64,9 @@ final class SystemMonitorController: NSObject, NSPopoverDelegate {
         observing = true
         subscription = monitor.$snapshot.sink { [weak self] snapshot in
             guard let snapshot else { return }
-            self?.render(snapshot)
+            guard let self else { return }
+            self.alerts.sample(snapshot, preferences: self.preferences)
+            self.render(snapshot)
         }
         networkSubscription = networkMonitor.$rate.sink { [weak self] rate in self?.renderNetwork(rate) }
         networkMonitor.start()
@@ -71,6 +75,7 @@ final class SystemMonitorController: NSObject, NSPopoverDelegate {
 
     func stop() {
         closePopover()
+        alerts.setEnabled(false)
         networkMonitor.stop()
         networkSubscription?.cancel(); networkSubscription = nil
         networkItem?.stop(); networkItem = nil
@@ -89,6 +94,7 @@ final class SystemMonitorController: NSObject, NSPopoverDelegate {
 
     /// 설정(표시 여부·임계값)을 다시 읽어 항목에 반영한다
     func applyPreferences() {
+        alerts.setEnabled(preferences.systemAlerts)
         networkItem?.isVisible = preferences.monitorNetworkVisible
         cpuItem?.isVisible = preferences.monitorCPUVisible
         memoryItem?.isVisible = preferences.monitorMemoryVisible

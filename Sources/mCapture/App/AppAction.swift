@@ -17,6 +17,43 @@ enum AppAction: String, CaseIterable, Identifiable {
     case toggleSleepPrevention
     case blankCanvas
 
+    case recapture
+    case delay3
+    case delay5
+    case delay10
+    case editorOCR
+    case privacyMasks
+    case captureHistory
+    case stitchImages
+    case compareImages
+    case commandPalette
+    case clipboardHistory
+    case leftHalf
+    case rightHalf
+    case topHalf
+    case bottomHalf
+    case topLeft
+    case topRight
+    case bottomLeft
+    case bottomRight
+    case maximizeWindow
+    case nextDisplay
+    case sleep30
+    case sleep60
+    case sleep120
+    case sleepUntil
+    case sleepAlways
+    case sleepOff
+    case scrollCapture
+    case recordArea
+    case recordScreen
+    case gifArea
+    case gifScreen
+    case stopRecording
+    case cancelRecording
+    case displayRecovery
+    case checkUpdate
+
     var id: String { rawValue }
 
     /// 설정·메뉴·동작 선택에 보이는 이름
@@ -34,6 +71,42 @@ enum AppAction: String, CaseIterable, Identifiable {
         case .showSettings: "설정 열기"
         case .toggleSleepPrevention: "잠자기 방지 켜기·끄기"
         case .blankCanvas: "빈 캔버스"
+        case .recapture: "마지막 영역 다시 캡처"
+        case .delay3: "3초 지연 캡처"
+        case .delay5: "5초 지연 캡처"
+        case .delay10: "10초 지연 캡처"
+        case .editorOCR: "편집기 텍스트·QR 복사"
+        case .privacyMasks: "개인정보 가리기"
+        case .captureHistory: "캡처 히스토리"
+        case .stitchImages: "이미지 이어붙이기"
+        case .compareImages: "이미지 비교"
+        case .commandPalette: "명령 팔레트"
+        case .clipboardHistory: "클립보드 히스토리"
+        case .leftHalf: "창 왼쪽 절반"
+        case .rightHalf: "창 오른쪽 절반"
+        case .topHalf: "창 위쪽 절반"
+        case .bottomHalf: "창 아래쪽 절반"
+        case .topLeft: "창 왼쪽 위"
+        case .topRight: "창 오른쪽 위"
+        case .bottomLeft: "창 왼쪽 아래"
+        case .bottomRight: "창 오른쪽 아래"
+        case .maximizeWindow: "창 최대화"
+        case .nextDisplay: "다음 모니터로 창 이동"
+        case .sleep30: "30분 잠자기 방지"
+        case .sleep60: "1시간 잠자기 방지"
+        case .sleep120: "2시간 잠자기 방지"
+        case .sleepUntil: "지정 시각까지 잠자기 방지"
+        case .sleepAlways: "무기한 잠자기 방지"
+        case .sleepOff: "잠자기 방지 끄기"
+        case .scrollCapture: "스크롤 캡처"
+        case .recordArea: "영역 녹화 · MP4"
+        case .recordScreen: "전체 화면 녹화 · MP4"
+        case .gifArea: "영역 녹화 · GIF"
+        case .gifScreen: "전체 화면 녹화 · GIF"
+        case .stopRecording: "녹화 중지 및 저장"
+        case .cancelRecording: "녹화 취소"
+        case .displayRecovery: "외부 디스플레이 복구"
+        case .checkUpdate: "업데이트 확인"
         }
     }
 

@@ -1,15 +1,13 @@
 import AppKit
 import MCaptureCore
 
-/// 앞 앱의 포커스 창을 마우스 커서가 있는 화면의 사용 영역 가운데로 옮긴다 (F32)
-/// 자기 창은 NSWindow로, 다른 앱 창은 손쉬운 사용(AX) API로 옮기며 둘 다 같은 `WindowCentering` 계산을 쓴다
+/// 앞 앱의 포커스 창을 커서가 있는 화면에 배치하거나 다음 화면으로 옮긴다.
+/// 자기 창은 NSWindow로, 다른 앱 창은 손쉬운 사용(AX) API로 옮기며 둘 다 같은 `WindowLayout` 계산을 쓴다
 ///
 /// 알려진 한계: `AXEnhancedUserInterface`가 켜진 앱(VoiceOver 사용 중, 일부 Chrome·Electron)은 AX 이동이 애니메이션되거나
 /// 어긋날 수 있다. 문제가 되면 쓰기 전후로 그 속성을 끄는 처리를 더한다
 @MainActor
 enum WindowCenterer {
-    /// 사용 영역보다 큰 창 처리. 설정으로 뺄 때까지 여기서 고른다
-    static let oversizePolicy: WindowCentering.OversizePolicy = .shrinkToFit
     /// 옮긴 뒤 실제 원점이 목표와 이보다 많이 다르면 앱이 무시한 것으로 본다 (pt)
     private static let tolerance: CGFloat = 1
 
@@ -27,23 +25,34 @@ enum WindowCenterer {
 
     /// 커서가 있는 화면으로 옮기고 결과를 토스트·로그로 알린다. 성공하면 옮긴 뒤 프레임(AppKit 좌표)
     @discardableResult
-    static func centerFocusedWindowOnMouseScreen() -> Result<CGRect, Failure> {
+    static func centerFocusedWindowOnMouseScreen(_ layout: WindowLayout = .centerWindow) -> Result<CGRect, Failure> {
         let screen = NSScreen.underMouse
-        let result = centerFocusedWindow(on: screen)
+        let result = centerFocusedWindow(on: screen, layout: layout)
         report(result, on: screen)
         return result
     }
 
-    /// 앞 앱의 포커스 창을 screen의 사용 영역 가운데로 옮긴다. 알림은 하지 않는다
-    /// 순서: 크기 줄이기(필요할 때만) → 실제 크기 다시 읽기 → 위치 쓰기(크기가 또 바뀌면 한 번 더) → 실제 위치 확인
-    static func centerFocusedWindow(on screen: NSScreen?) -> Result<CGRect, Failure> {
+    /// 포커스 창을 지정된 배치로 옮긴다. 알림은 호출자가 담당한다.
+    /// 순서: 크기 조절(필요할 때만) → 실제 크기 다시 읽기 → 위치 쓰기(크기가 또 바뀌면 한 번 더) → 실제 위치 확인
+    static func centerFocusedWindow(on screen: NSScreen?, layout: WindowLayout = .centerWindow) -> Result<CGRect, Failure> {
         // 주 화면(메뉴바 화면, 원점 0,0)의 높이가 CG↔AppKit 좌표 변환 기준. NSScreen.main은 키 창의 화면이라 쓰지 않는다
-        guard let area = screen?.visibleFrame, let primaryHeight = NSScreen.screens.first?.frame.height else {
+        guard let pointer = screen?.visibleFrame, let primaryHeight = NSScreen.screens.first?.frame.height else {
             return .failure(.noScreen)
+        }
+        func destination(_ frame: CGRect) -> CGRect? {
+            layout.destination(for: frame, screens: NSScreen.screens.map(\.visibleFrame), pointer: pointer)
         }
         guard let app = targetApplication() else { return .failure(.noWindow) }
         if app.processIdentifier == ProcessInfo.processInfo.processIdentifier {
-            return centerOwnWindow(in: area)
+            guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return .failure(.noWindow) }
+            guard !window.styleMask.contains(.fullScreen) else { return .failure(.fullScreen) }
+            guard let area = destination(window.frame) else { return .failure(.noScreen) }
+            let target = layout.frame(window.frame, in: area)
+            window.setFrame(target, display: true)
+            if window.frame.size != target.size {
+                window.setFrameOrigin(layout.frame(window.frame, in: area, keepSize: true).origin)
+            }
+            return .success(window.frame)
         }
         guard AccessibilityPermission.isGranted else { return .failure(.permissionDenied) }
         let name = app.localizedName ?? "앱"
@@ -67,7 +76,8 @@ enum WindowCenterer {
 
         // 1) 크기부터 줄인다 (제자리에서 오른쪽·아래 변만 들어온다). 앱이 최소 크기로 막을 수 있으므로 실제 크기를 다시 읽고
         //    그 크기로 원점을 다시 계산한다 (keepSize: 못 줄였으면 왼쪽 위 정렬이 맞다). 줄이기를 거부해도 옮기기는 계속한다
-        var target = WindowCentering.frame(centering: current, in: area, oversize: oversizePolicy)
+        guard let area = destination(current) else { return .failure(.noScreen) }
+        var target = layout.frame(current, in: area)
         if target.size != current.size {
             if let failure = window.setSize(target.size) {
                 Log.window.info("\(name, privacy: .public) 크기 조절 거부, 크기는 두고 옮김: \(String(describing: failure), privacy: .public)")
@@ -77,7 +87,7 @@ enum WindowCenterer {
                 case .failure(let failure): return .failure(failure)
                 }
             }
-            target = WindowCentering.frame(centering: current, in: area, oversize: .keepSize)
+            target = layout.frame(current, in: area, keepSize: true)
         }
         // 2) 옮긴다. 다른 디스플레이로 가면 앱이 크기를 다시 잡기도 하므로(터미널 셀 격자 등) 바뀌었으면 그 크기로 한 번 더
         var actual = current
@@ -89,7 +99,7 @@ enum WindowCenterer {
             case .failure(let failure): return .failure(failure)
             }
             if actual.size == target.size || attempt == 1 { break }
-            target = WindowCentering.frame(centering: actual, in: area, oversize: .keepSize)
+            target = layout.frame(actual, in: area, keepSize: true)
         }
         // 3) 확인. 위치를 고정하는 앱은 성공을 돌려주고도 움직이지 않는다
         guard abs(actual.minX - target.minX) <= tolerance, abs(actual.minY - target.minY) <= tolerance else {
@@ -112,18 +122,8 @@ enum WindowCenterer {
         return owner
     }
 
-    // 자기 앱(에디터·빈 캔버스·설정 창): 권한 없이 NSWindow로 옮긴다. 같은 계산을 써서 다른 앱 창과 결과가 같다
-    // 핀은 nonactivatingPanel이라 핀이 키여도 앞 앱은 다른 앱이고, 그 앱의 창이 움직인다
-    private static func centerOwnWindow(in area: CGRect) -> Result<CGRect, Failure> {
-        guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return .failure(.noWindow) }
-        guard !window.styleMask.contains(.fullScreen) else { return .failure(.fullScreen) }
-        window.setFrame(WindowCentering.frame(centering: window.frame, in: area, oversize: oversizePolicy), display: true)
-        Log.window.info("자기 창 이동: \(NSStringFromRect(window.frame), privacy: .public)")
-        return .success(window.frame)
-    }
-
     // AX 래퍼의 실패를 사용자에게 보일 종류로 바꾼다
-    private static func map(_ failure: AccessibilityWindow.Failure, app: String) -> Failure {
+    static func map(_ failure: AccessibilityWindow.Failure, app: String) -> Failure {
         switch failure {
         case .noWindow, .minimized, .notAWindow: .noWindow
         case .fullScreen: .fullScreen
@@ -165,7 +165,7 @@ enum WindowCenterer {
             Log.window.error("\(app, privacy: .public) \(attribute, privacy: .public) 실패: AXError \(error.rawValue)")
             ToastPanel.show("\(app) 창을 옮기지 못했습니다 (오류 \(error.rawValue))", systemImage: warning, tint: .orange, on: screen)
         case .failure(.noScreen):
-            Log.window.error("옮길 화면이 없음")
+            ToastPanel.show("옮길 화면이 없습니다", systemImage: "display")
         }
     }
 }

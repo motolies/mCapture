@@ -125,6 +125,8 @@ final class EditorState: ObservableObject {
     @Published var toolOptions: ToolOptions = .none
     /// 좁은 창에서 접힌 색상 팔레트 팝오버
     @Published var showsColorPopover = false
+    @Published var privacyReview: PrivacyReview?
+    @Published var recognizing = false
     @Published var canUndo = false
     @Published var canRedo = false
     @Published var sizeText = ""
@@ -150,6 +152,7 @@ final class EditorState: ObservableObject {
 extension RedactMode {
     var title: String {
         switch self {
+        case .solid: "불투명 검정"
         case .pixelate: "픽셀화"
         case .blur: "블러"
         }
@@ -157,6 +160,7 @@ extension RedactMode {
 
     var symbol: String {
         switch self {
+        case .solid: "rectangle.fill"
         case .pixelate: "square.grid.3x3.fill"
         case .blur: "drop.halffull"
         }

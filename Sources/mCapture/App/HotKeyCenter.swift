@@ -13,6 +13,9 @@ final class HotKeyCenter {
         case color = 5
         case findFile = 6
         case centerWindow = 7
+        case recapture = 8
+        case commandPalette = 9
+        case clipboardHistory = 10
 
         var id: UInt32 { rawValue }
 
@@ -25,6 +28,9 @@ final class HotKeyCenter {
             case .ocr: .recognizeText
             case .color: .pickColor
             case .findFile: .findFile
+            case .recapture: .recapture
+            case .commandPalette: .commandPalette
+            case .clipboardHistory: .clipboardHistory
             case .centerWindow: .centerWindow
             }
         }

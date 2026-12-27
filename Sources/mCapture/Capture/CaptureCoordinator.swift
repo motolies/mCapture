@@ -6,14 +6,22 @@ import MCaptureCore
 final class CaptureCoordinator {
     private let preferences: Preferences
     private let exporter: Exporter
+    private let ensurePermission: @MainActor () -> Bool
     /// 캡처 흐름이 진행 중인지. 제스처 서비스가 이 동안 동작을 실행하지 않는다
     private(set) var isCapturing = false
+    var recordingStatus: ((String?) -> Void)?
+    private var recorder: ScreenRecorder?
+    var hasRecording: Bool { recorder != nil }
+    private var lastRegion: CaptureRegion?
+    private var captureTask: Task<Void, Never>?
     private var editors: [EditorWindowController] = []
     private var pins: [PinPanel] = []
     /// 빈 캔버스는 하나만 띄운다. 다시 요청하면 그 창을 앞으로 가져온다
     private var blankCanvas: BlankCanvasWindowController?
 
-    init(preferences: Preferences, exporter: Exporter) {
+    init(preferences: Preferences, exporter: Exporter,
+         ensurePermission: @escaping @MainActor () -> Bool = ScreenRecordingPermission.ensureGranted) {
+        self.ensurePermission = ensurePermission
         self.preferences = preferences
         self.exporter = exporter
     }
@@ -24,6 +32,133 @@ final class CaptureCoordinator {
             guard let result = try await self.select(opensEditor: self.preferences.afterCaptureOpenEditor, immediate: true) else { return }
             try await self.deliver(result)
         }
+    }
+
+    /// 디스플레이가 바뀌면 응답 대기 중인 재캡처도 무효로 한다.
+    func screenChanged() {
+        lastRegion = nil
+        if hasRecording { stopRecording() }
+        else { captureTask?.cancel() }
+    }
+
+    /// 커서 위치와 무관하게 선택한 디스플레이 하나에서 새 픽셀을 가져온다.
+    func recapture() {
+        guard let region = lastRegion, let screen = NSScreen.screens.first(where: { $0.displayID == region.id }) else {
+            ToastPanel.show("영역을 먼저 선택해 주세요", systemImage: "rectangle.dashed")
+            return
+        }
+        run {
+            let name = NSWorkspace.shared.frontmostApplication?.localizedName
+            guard let shot = try await ScreenCapturer.capture(screens: [screen], includeAppWindows: self.preferences.includeAppWindows).first,
+                  self.lastRegion == region,
+                  region.matches(id: shot.screen.displayID, width: shot.image.width, height: shot.image.height, scale: shot.scale) else {
+                self.lastRegion = nil
+                ToastPanel.show("영역을 먼저 선택해 주세요", systemImage: "rectangle.dashed")
+                return
+            }
+            try Task.checkCancellation()
+            try await self.deliver(SelectionResult(shot: shot, pick: .area(region.rect), appName: name))
+        }
+    }
+
+    /// 카운트다운 뒤 모든 화면을 먼저 멈춰 메뉴·도구 설명을 보존한다.
+    func delayed(seconds: Int = 3) {
+        run {
+            try await self.countdown("영역 캡처", seconds: seconds, screen: .underMouse)
+            guard let result = try await self.select(opensEditor: self.preferences.afterCaptureOpenEditor) else { return }
+            try await self.deliver(result)
+        }
+    }
+
+    private func countdown(_ title: String, seconds: Int, screen: NSScreen?) async throws {
+        let countdown = CaptureCountdown()
+        countdown.onCancel = { [weak self] in self?.captureTask?.cancel() }
+        try await countdown.show(title: title, seconds: seconds, screen: screen)
+    }
+
+    /// 수동으로 스크롤하는 동안 원래 앱에 포커스를 두고 최종 결과만 편집기로 보낸다.
+    func scrollCapture() {
+        run {
+            guard let selection = try await self.select(opensEditor: false),
+                  let image = try await ScrollCapture().run(selection, includeAppWindows: self.preferences.includeAppWindows) else { return }
+            self.openEditor(CaptureDocument(image: image, scale: selection.shot.scale, sourceAppName: selection.appName),
+                            screen: selection.shot.screen)
+        }
+    }
+
+    /// 선택 직후 포커스를 복원하고, 화면 좌표는 픽셀에서 디스플레이의 로컬 포인트로 한 번만 변환한다.
+    func record(gif: Bool, fullscreen: Bool) {
+        let originalScreen = NSScreen.underMouse
+        let appName = NSWorkspace.shared.frontmostApplication?.localizedName
+        run {
+            let screen: NSScreen
+            var rect: CGRect?
+            if fullscreen {
+                guard let originalScreen else { throw CaptureError.noDisplay }
+                screen = originalScreen
+            } else {
+                guard let selection = try await self.select(opensEditor: false) else { return }
+                guard let pixels = selection.rect else {
+                    ToastPanel.show("녹화할 영역을 드래그해 주세요", systemImage: "rectangle.dashed")
+                    return
+                }
+                screen = selection.shot.screen
+                let scale = selection.shot.scale
+                rect = pixels.applying(CGAffineTransform(scaleX: 1 / scale, y: 1 / scale))
+            }
+            try Task.checkCancellation()
+            let recorder = ScreenRecorder()
+            self.recorder = recorder
+            self.recordingStatus?("준비 중")
+            defer {
+                self.recorder = nil
+                self.recordingStatus?(nil)
+            }
+            try await self.countdown(gif ? "GIF 녹화" : "화면 녹화", seconds: self.preferences.recordingCountdown, screen: screen)
+            let url = try await recorder.record(screen: screen, rect: rect, gif: gif, preferences: self.preferences,
+                                                appName: appName) { self.recordingStatus?($0) }
+            ToastPanel.show("녹화 저장됨 · \(url.lastPathComponent)", on: screen)
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        }
+    }
+
+    /// 준비 중에는 파일을 만들지 않고, 녹화가 시작된 뒤에는 종료 콜백을 기다린다.
+    func stopRecording() {
+        guard let recorder else { return }
+        if recorder.phase == .preparing { cancelRecording() }
+        else { recorder.stopRequested = true }
+    }
+
+    func cancelRecording() {
+        if hasRecording { captureTask?.cancel() }
+    }
+
+    /// 일반 종료와 업데이트 재시작 모두 파일 확정 또는 취소 정리가 끝날 때까지 기다린다.
+    func prepareToQuit() async -> Bool {
+        guard let recorder else { return true }
+        if recorder.phase == .preparing {
+            cancelRecording()
+            await captureTask?.value
+            return true
+        }
+        if recorder.phase == .recording && !recorder.stopRequested {
+            NSApp.activate()
+            let alert = NSAlert()
+            alert.messageText = "진행 중인 녹화를 저장할까요?"
+            alert.addButton(withTitle: "저장하고 종료")
+            alert.addButton(withTitle: "녹화 버리고 종료").hasDestructiveAction = true
+            alert.addButton(withTitle: "종료 취소").keyEquivalent = "\u{1b}"
+            switch alert.runModal() {
+            case .alertFirstButtonReturn: stopRecording()
+            case .alertSecondButtonReturn:
+                cancelRecording()
+                await captureTask?.value
+                return true
+            default: return false
+            }
+        }
+        await captureTask?.value
+        return recorder.saved
     }
 
     /// 커서 아래 창을 강조하고 클릭한 창을 캡처한다. 드래그하면 영역 캡처와 같다
@@ -152,10 +287,15 @@ final class CaptureCoordinator {
     // 권한 확인, 중복 실행 방지, 오류 알림을 공통 처리한다
     private func run(_ body: @escaping @MainActor () async throws -> Void) {
         guard !isCapturing else { return }
-        guard ScreenRecordingPermission.ensureGranted() else { return }
+        // 권한 대화상자의 중첩 이벤트 루프에서도 다른 캡처를 시작하지 않는다.
         isCapturing = true
-        Task {
+        guard ensurePermission() else {
+            isCapturing = false
+            return
+        }
+        captureTask = Task {
             do {
+                try Task.checkCancellation()
                 try await body()
             } catch is CancellationError {
                 // 취소된 캡처는 오류 알림 없이 종료한다.
@@ -163,12 +303,18 @@ final class CaptureCoordinator {
                 Log.capture.error("캡처 실패: \(error.localizedDescription, privacy: .public)")
                 ToastPanel.show("캡처 실패: \(error.localizedDescription)", systemImage: "xmark.octagon.fill")
             }
+            captureTask = nil
             isCapturing = false
         }
     }
 
     // 고른 창은 그 창만 다시 캡처하고, 영역·디스플레이는 멈춘 화면을 크롭한다
     private func deliver(_ result: SelectionResult) async throws {
+        try Task.checkCancellation()
+        if case .area(let rect) = result.pick, let id = result.shot.screen.displayID {
+            lastRegion = CaptureRegion(id: id, width: result.shot.image.width, height: result.shot.image.height,
+                                       scale: result.shot.scale, rect: rect)
+        }
         if case .window(let id) = result.pick {
             let shot = try await ScreenCapturer.captureWindow(id: id, includeShadow: preferences.windowShadow)
             deliver(CaptureDocument(image: shot.image, scale: shot.scale, sourceAppName: result.appName), screen: result.shot.screen)
@@ -252,7 +398,7 @@ final class CaptureCoordinator {
     }
 
     @discardableResult
-    private func openEditor(_ document: CaptureDocument, screen: NSScreen?) -> EditorWindowController {
+    func openEditor(_ document: CaptureDocument, screen: NSScreen?) -> EditorWindowController {
         let editor = EditorWindowController(
             document: document, preferences: preferences, exporter: exporter, screen: screen, avoiding: editors.compactMap(\.window)
         )

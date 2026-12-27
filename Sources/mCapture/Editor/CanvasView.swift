@@ -252,7 +252,7 @@ final class CanvasView: FlippedView, NSTextViewDelegate, NSMenuItemValidation {
         ctx.scaleBy(x: transform.zoom, y: transform.zoom)
         ctx.translateBy(x: -transform.visibleRect.minX, y: -transform.visibleRect.minY)
         for (index, annotation) in document.state.annotations.enumerated() {
-            if case .redact = annotation.shape {
+            if case .redact = annotation.shape, !annotation.isSolidMask {
                 guard redactions.updateBaseLayers(Array(document.state.annotations[..<index]), pointScale: document.scale) else {
                     ctx.restoreGState()
                     return
@@ -1139,6 +1139,59 @@ final class CanvasView: FlippedView, NSTextViewDelegate, NSMenuItemValidation {
 
     private func renderOutput(region: CGRect? = nil) -> CGImage? {
         DocumentRenderer.render(image: document.image, state: document.state, scale: document.scale, region: region)
+    }
+
+    /// 편집 중인 글자까지 반영한 크롭 결과를 원본 해상도로 인식한다.
+    func recognizeOutput(privacy: Bool = false) {
+        guard !state.recognizing else { return }
+        commitTextEditing()
+        guard let image = renderOutput() else {
+            ToastPanel.show("편집 이미지 생성 실패", systemImage: "xmark.octagon.fill", tint: .orange)
+            return
+        }
+        let snapshot = document.state
+        state.recognizing = true
+        Task { [weak self] in
+            defer { self?.state.recognizing = false }
+            do {
+                if privacy {
+                    let candidates = try await PrivacyDetector.candidates(in: SendableImage(image))
+                    guard let self, window?.isVisible == true else { return }
+                    guard !candidates.isEmpty else {
+                        ToastPanel.show("후보가 없습니다. 인식 누락이 있을 수 있으니 직접 확인하세요.",
+                                        systemImage: "eye", tint: .orange, duration: .seconds(4))
+                        return
+                    }
+                    state.privacyReview = PrivacyReview(image: image, snapshot: snapshot, candidates: candidates)
+                    return
+                }
+                let result = try await TextRecognizer.recognize(SendableImage(image))
+                guard let self, window?.isVisible == true else { return }
+                guard let text = TextRecognizer.clipboardText(result, joinLines: preferences.ocrJoinLines) else {
+                    ToastPanel.show("텍스트나 QR 코드를 찾지 못했습니다", systemImage: "text.viewfinder", tint: .secondary)
+                    return
+                }
+                exporter.copy(text: text)
+                ToastPanel.show(result.barcodes.isEmpty ? "텍스트 복사됨" : "바코드·QR 내용 복사됨", on: window?.screen)
+            } catch {
+                ToastPanel.show("텍스트 인식 실패", systemImage: "xmark.octagon.fill", tint: .orange)
+            }
+        }
+    }
+
+    /// 검토한 후보만 추가하고 전체 작업을 한 번에 되돌릴 수 있게 한다.
+    func applyMasks(_ candidates: [PrivacyCandidate], snapshot: EditState) {
+        guard snapshot == document.state, changeStart == nil else {
+            ToastPanel.show("편집 내용이 바뀌었습니다. 다시 인식하세요.", systemImage: "arrow.clockwise", tint: .orange)
+            return
+        }
+        let origin = RectMath.pixelAligned(document.visibleRect).origin
+        selectedID = nil
+        selection = nil
+        applyChange { edit in
+            for candidate in candidates { edit.add(candidate.annotation(cropOrigin: origin)) }
+        }
+        ToastPanel.show("가린 결과를 확인하세요. 실행 취소는 ⌘Z입니다.", duration: .seconds(4), on: window?.screen)
     }
 
     /// 선택 영역이 있으면 그 부분만 복사한다

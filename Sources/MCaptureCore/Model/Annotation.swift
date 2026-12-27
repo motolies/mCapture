@@ -140,8 +140,9 @@ public struct AnnotationStyle: Equatable, Sendable {
     }
 }
 
-/// 가리기 방식. 원본 픽셀을 읽어 그리고, 강도는 주석 크기로 정한다
+/// 불투명 검정으로 덮거나 원본 픽셀에 크기에 따른 효과를 적용한다.
 public enum RedactMode: String, CaseIterable, Sendable {
+    case solid
     case pixelate
     case blur
 }
@@ -181,9 +182,16 @@ public struct Annotation: Identifiable, Equatable, Sendable {
         return false
     }
 
-    /// 원본을 대신하거나 원본에 붙는 레이어(붙여넣은 이미지, 가리기, 형광펜). 나머지 주석은 항상 이 위에 그린다
+    /// 불투명 가리기는 텍스트 주석도 가릴 수 있게 항상 맨 위에 둔다.
+    public var isSolidMask: Bool {
+        if case .redact(_, .solid) = shape { return true }
+        return false
+    }
+
+    /// 붙여넣은 이미지·블러·픽셀화·형광펜은 다른 주석 아래에 둔다.
     public var isBaseLayer: Bool {
         switch shape {
+        case .redact(_, .solid): false
         case .image, .redact, .highlighter: true
         case .rectangle, .oval, .line, .arrow, .text, .counter: false
         }

@@ -57,6 +57,17 @@ struct EditorToolbar: View {
                     .disabled(!state.canUndo)
                 IconButton(symbol: "arrow.uturn.forward", help: "다시 실행 (⇧⌘Z)") { state.canvas?.redo(nil) }
                     .disabled(!state.canRedo)
+                Menu {
+                    Button("텍스트·QR 복사") { state.canvas?.recognizeOutput() }
+                    Button("개인정보 가리기…") { state.canvas?.recognizeOutput(privacy: true) }
+                } label: {
+                    Image(systemName: state.recognizing ? "hourglass" : "text.viewfinder")
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .frame(width: 28)
+                .disabled(state.recognizing)
+                .help("텍스트·QR 복사 및 개인정보 가리기")
                 IconButton(symbol: "doc.on.doc", help: "복사 (⌘C)") { state.canvas?.copy(nil) }
                 IconButton(symbol: "square.and.arrow.down", help: "저장 (⌘S)") { state.canvas?.saveDocument(nil) }
                 IconButton(symbol: "folder", help: "Finder에서 보기 (⌘O) — 저장하고 그 파일을 선택") { state.canvas?.revealInFinder(nil) }
@@ -68,6 +79,11 @@ struct EditorToolbar: View {
         .padding(.horizontal, 10)
         .frame(height: 40)
         .background(.bar)
+        .sheet(item: $state.privacyReview) { review in
+            PrivacyReviewView(review: review) { selected in
+                state.canvas?.applyMasks(selected, snapshot: review.snapshot)
+            }
+        }
     }
 
     // 도구 버튼. 툴팁에 단축키와 (있으면) 사용법을 보인다
@@ -129,7 +145,7 @@ struct EditorToolbar: View {
         .help("크기 \(state.size.value) — 선 두께·글자·카운터·가리기 강도")
     }
 
-    // 가리기 방식: 픽셀화·블러
+    // 가리기 방식: 불투명 검정·픽셀화·블러
     private var redactOptions: some View {
         HStack(spacing: 2) {
             ForEach(RedactMode.allCases, id: \.self) { mode in

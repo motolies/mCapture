@@ -1,3 +1,4 @@
+import UserNotifications
 import MCaptureCore
 import SwiftUI
 
@@ -17,8 +18,33 @@ struct SystemMonitorSettingsView: View {
     @AppStorage(Preferences.Key.monitorNetworkThreshold) private var networkThreshold = Preferences.Default.monitorNetworkThreshold
     @AppStorage(Preferences.Key.monitorNetworkThresholdUnit) private var networkUnit = NetworkRateUnit.megabytes.rawValue
 
+    @AppStorage(Preferences.Key.systemAlerts) private var alerts = false
+    @State private var requesting = false
+    @State private var denied = false
+
     var body: some View {
         Form {
+            Section("시스템 이상 알림") {
+                Toggle("지속되는 이상 상태 알리기", isOn: Binding(get: { alerts }, set: { enabled in
+                    denied = false
+                    guard enabled else { alerts = false; return }
+                    requesting = true
+                    Task {
+                        defer { requesting = false }
+                        do {
+                            alerts = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert])
+                        } catch {
+                            Log.monitor.error("알림 권한 요청 실패: \(error.localizedDescription)")
+                            alerts = false
+                        }
+                        denied = !alerts
+                    }
+                })).disabled(requesting)
+                if denied { Text("시스템 설정 › 알림에서 알림을 허용하세요.").foregroundStyle(.orange) }
+                Text("색상 강조와 별개로 CPU·메모리 기준 초과 30초 또는 네트워크 단절 10초 후 한 번 알립니다. 정상 상태가 30초 유지되면 다시 알립니다.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
             Section("CPU") {
                 Toggle("메뉴바에 표시", isOn: $cpuVisible)
                     .accessibilityLabel("CPU 메뉴바에 표시")

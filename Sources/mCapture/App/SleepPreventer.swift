@@ -1,3 +1,4 @@
+import Foundation
 import IOKit.pwr_mgt
 import MCaptureCore
 
@@ -8,6 +9,33 @@ import MCaptureCore
 final class SleepPreventer {
     private var assertionID: IOPMAssertionID?
 
+    private(set) var deadline: Date?
+    private var timer: Task<Void, Never>?
+    var onChange: (() -> Void)?
+
+    /// 절대 시각을 다시 확인하므로 잠자기에서 깨어나거나 시스템 시각이 바뀌어도 만료된다.
+    func start(until date: Date?) -> Bool {
+        guard date.map({ $0 > Date() }) ?? true, setActive(true) else { return false }
+        deadline = date
+        if date != nil {
+            timer = Task { [weak self] in
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                    guard let self, let end = self.deadline else { return }
+                    if Date() >= end { self.setActive(false) }
+                    self.onChange?()
+                }
+            }
+        }
+        return true
+    }
+
+    /// 남은 시간을 올림해 만료 직전까지 1초 이상 표시한다.
+    static func remaining(until end: Date, now: Date = Date()) -> String {
+        let seconds = max(0, Int(ceil(end.timeIntervalSince(now))))
+        return String(format: "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
+    }
+
     var isActive: Bool { assertionID != nil }
 
     /// 켜거나 끈다. 이미 그 상태면 아무것도 하지 않는다. 켜기에 실패하면 false
@@ -15,6 +43,9 @@ final class SleepPreventer {
     /// pmset은 ASCII가 아닌 이름을 빈 문자열로 보여 주므로 이름은 영문으로 둔다
     @discardableResult
     func setActive(_ active: Bool) -> Bool {
+        timer?.cancel()
+        timer = nil
+        deadline = nil
         if active {
             guard assertionID == nil else { return true }
             var id = IOPMAssertionID(0)

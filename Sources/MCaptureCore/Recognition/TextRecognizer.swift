@@ -6,6 +6,8 @@ import Vision
 public struct RecognitionResult: Equatable, Sendable {
     public var lines: [String]
     public var barcodes: [String]
+    /// lines와 같은 순서의 인식 영역. 렌더링 이미지 왼쪽 위가 원점인 픽셀 좌표다.
+    public var lineBounds: [CGRect] = []
 
     public init(lines: [String] = [], barcodes: [String] = []) {
         self.lines = lines
@@ -17,18 +19,26 @@ public struct RecognitionResult: Equatable, Sendable {
 public enum TextRecognizer {
     /// 텍스트 인식과 바코드 검출을 동시에 실행한다
     public static func recognize(_ image: SendableImage) async throws -> RecognitionResult {
+        async let text = observations(image)
+        async let barcodes = DetectBarcodesRequest().perform(on: image.cgImage)
+        let size = CGSize(width: image.cgImage.width, height: image.cgImage.height)
+        var result = RecognitionResult()
+        for observation in try await text {
+            guard let candidate = observation.topCandidates(1).first else { continue }
+            result.lines.append(candidate.string)
+            result.lineBounds.append(observation.boundingBox.toImageCoordinates(size, origin: .upperLeft))
+        }
+        result.barcodes = try await barcodes.compactMap(\.payloadString)
+        return result
+    }
+
+    /// 인식 위치와 문자열 범위를 함께 다룰 수 있게 Vision 관측값을 유지한다.
+    static func observations(_ image: SendableImage) async throws -> [RecognizedTextObservation] {
         var textRequest = RecognizeTextRequest()
         textRequest.recognitionLevel = .accurate
         textRequest.recognitionLanguages = [Locale.Language(identifier: "ko-KR"), Locale.Language(identifier: "en-US")]
         textRequest.usesLanguageCorrection = true
-        let barcodeRequest = DetectBarcodesRequest()
-
-        async let text = textRequest.perform(on: image.cgImage)
-        async let barcodes = barcodeRequest.perform(on: image.cgImage)
-        return try await RecognitionResult(
-            lines: text.compactMap { $0.topCandidates(1).first?.string },
-            barcodes: barcodes.compactMap(\.payloadString)
-        )
+        return try await textRequest.perform(on: image.cgImage)
     }
 
     /// 클립보드에 넣을 문자열. QR 등 바코드가 있으면 그 내용만 쓴다 (바코드 주변 글자 인식 결과는 쓸모가 없다)

@@ -14,6 +14,15 @@ private actor WriteGate {
 }
 
 @Suite struct FileIndexerPersistenceTests {
+    /// 저장 작업이 실행될 시간을 주고 조건이 충족되지 않으면 무한 대기 대신 테스트를 실패시킨다.
+    private func waitUntil(_ condition: () async -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !(await condition()) {
+            try #require(ContinuousClock.now < deadline)
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
     private func fixture() throws -> (URL, URL, FileIndexer.Configuration) {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let root = folder.appendingPathComponent("root")
@@ -28,7 +37,7 @@ private actor WriteGate {
         let gate = WriteGate()
         let indexer = FileIndexer(snapshotURL: url, beforeSnapshotWrite: { await gate.pauseFirst() })
         let start = Task { await indexer.start(config) }
-        while await gate.calls == 0 { await Task.yield() }
+        try await waitUntil { await gate.calls > 0 }
         await indexer.stop(deleteSnapshot: true)
         await gate.release()
         await start.value
@@ -42,14 +51,14 @@ private actor WriteGate {
         let gate = WriteGate()
         let indexer = FileIndexer(snapshotURL: url, beforeSnapshotWrite: { await gate.pauseFirst() })
         let start = Task { await indexer.start(config) }
-        while await gate.calls == 0 { await Task.yield() }
+        try await waitUntil { await gate.calls > 0 }
         let added = URL(fileURLWithPath: config.roots[0]).appendingPathComponent("new.txt")
         try Data().write(to: added)
         let update = Task {
             if rebuild { await indexer.rebuild() }
             else { await indexer.refresh(directory: config.roots[0]) }
         }
-        while await indexer.snapshot().lookup(path: added.path) == nil { await Task.yield() }
+        try await waitUntil { await indexer.snapshot().lookup(path: added.path) != nil }
         let quit = Task { await indexer.saveIfNeeded() }
         await gate.release()
         await start.value

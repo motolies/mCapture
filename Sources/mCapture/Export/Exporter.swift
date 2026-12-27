@@ -98,6 +98,7 @@ final class Exporter {
             }
         }
         try png.write(to: url, options: .atomic)
+        CaptureHistory.shared.record(url)
         Log.app.info("저장: \(url.path, privacy: .public)")
         return url
     }

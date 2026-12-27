@@ -32,6 +32,14 @@ final class Preferences {
     static let shared = Preferences()
 
     enum Key {
+        static let hotkeyClipboardHistory = "hotkeyClipboardHistory"
+        static let hotkeyCommandPalette = "hotkeyCommandPalette"
+        static let hotkeyRecapture = "hotkeyRecapture"
+        static let recordingCountdown = "recordingCountdown"
+        static let systemAlerts = "systemAlerts"
+        static let clipboardEnabled = "clipboardEnabled"
+        static let historyIndexing = "historyIndexing"
+        static let historyEnabled = "historyEnabled"
         static let saveFolder = "saveFolder"
         static let fileNameTemplate = "fileNameTemplate"
         static let afterCaptureCopy = "afterCaptureCopy"
@@ -98,6 +106,11 @@ final class Preferences {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         defaults.register(defaults: [
+            Key.historyEnabled: true,
+            Key.historyIndexing: true,
+            Key.clipboardEnabled: false,
+            Key.systemAlerts: false,
+            Key.recordingCountdown: 3,
             Key.saveFolder: Default.saveFolder,
             Key.fileNameTemplate: FileNaming.defaultTemplate,
             Key.afterCaptureCopy: true,
@@ -118,7 +131,7 @@ final class Preferences {
             Key.annotationSize: AnnotationSize.medium.value,
             Key.annotationTextFont: TextFont.system.rawValue,
             Key.annotationTextBackground: false,
-            Key.annotationRedactMode: RedactMode.pixelate.rawValue,
+            Key.annotationRedactMode: RedactMode.solid.rawValue,
             Key.findFileEnabled: true,
             Key.findFileRoots: Default.findFileRoots,
             Key.findFileExclusions: ExclusionRules.defaultText,
@@ -154,6 +167,15 @@ final class Preferences {
         defaults.string(forKey: Key.fileNameTemplate) ?? FileNaming.defaultTemplate
     }
 
+    var historyEnabled: Bool { defaults.bool(forKey: Key.historyEnabled) }
+    var historyIndexing: Bool { defaults.bool(forKey: Key.historyIndexing) }
+    var clipboardEnabled: Bool { defaults.bool(forKey: Key.clipboardEnabled) }
+    var systemAlerts: Bool { defaults.bool(forKey: Key.systemAlerts) }
+    var recordingCountdown: Int {
+        let seconds = defaults.integer(forKey: Key.recordingCountdown)
+        return [0, 3, 5, 10].contains(seconds) ? seconds : 3
+    }
+
     var afterCaptureCopy: Bool { defaults.bool(forKey: Key.afterCaptureCopy) }
     var afterCaptureSave: Bool { defaults.bool(forKey: Key.afterCaptureSave) }
     var afterCaptureOpenEditor: Bool { defaults.bool(forKey: Key.afterCaptureOpenEditor) }
@@ -184,6 +206,9 @@ final class Preferences {
     // 동작별 UserDefaults 키와 기본값
     private static func hotkeyKeys(for action: HotKeyCenter.Action) -> (key: String, fallback: String) {
         switch action {
+        case .recapture: (Key.hotkeyRecapture, AppVariant.current.defaultHotkey(key: "2"))
+        case .commandPalette: (Key.hotkeyCommandPalette, AppVariant.current.defaultHotkey(key: "k"))
+        case .clipboardHistory: (Key.hotkeyClipboardHistory, AppVariant.current.defaultHotkey(key: "v"))
         case .area: (Key.hotkeyArea, Default.hotkeyArea)
         case .fullscreen: (Key.hotkeyFullscreen, Default.hotkeyFullscreen)
         case .window: (Key.hotkeyWindow, Default.hotkeyWindow)
@@ -301,9 +326,9 @@ final class Preferences {
     /// 새 버전을 주기적으로 확인해 받아 둔다. 업데이터가 켜진 공식 빌드에서만 뜻이 있다
     var updateAutoCheck: Bool { defaults.bool(forKey: Key.updateAutoCheck) }
 
-    /// 가리기 도구 방식. "pixelate" 또는 "blur"로 저장한다
+    /// 가리기 도구 방식. 이전 선택이 없으면 불투명 단색을 사용한다
     var annotationRedactMode: RedactMode {
-        get { RedactMode(rawValue: defaults.string(forKey: Key.annotationRedactMode) ?? "") ?? .pixelate }
+        get { RedactMode(rawValue: defaults.string(forKey: Key.annotationRedactMode) ?? "") ?? .solid }
         set { defaults.set(newValue.rawValue, forKey: Key.annotationRedactMode) }
     }
 }

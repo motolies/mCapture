@@ -57,12 +57,23 @@ public final class RedactionCache {
 
     /// rect(이미지 픽셀)를 가린 결과를 ctx(이미지 픽셀 좌표, y 아래 방향)에 그린다. 원본 밖 부분은 그리지 않는다
     public func draw(_ rect: CGRect, mode: RedactMode, size: AnnotationSize, pointScale: CGFloat, in ctx: CGContext) {
-        guard let region = RectMath.clamp(RectMath.pixelAligned(rect), to: bounds),
-              let image = image(for: Key(region: region, mode: mode, size: size, pointScale: pointScale))
-        else { return }
+        guard let region = RectMath.clamp(RectMath.pixelAligned(rect), to: bounds) else { return }
+        if mode == .solid {
+            Self.drawSolid(region, in: ctx)
+            return
+        }
+        guard let image = image(for: Key(region: region, mode: mode, size: size, pointScale: pointScale)) else { return }
         ctx.saveGState()
         ctx.interpolationQuality = .none
         DocumentRenderer.drawImage(image, in: region, ctx: ctx)
+        ctx.restoreGState()
+    }
+
+    /// 원본·캐시가 없어도 불투명 단색은 직접 채울 수 있다.
+    static func drawSolid(_ rect: CGRect, in ctx: CGContext) {
+        ctx.saveGState()
+        ctx.setFillColor(CGColor(gray: 0, alpha: 1))
+        ctx.fill(rect.integral)
         ctx.restoreGState()
     }
 
@@ -71,6 +82,7 @@ public final class RedactionCache {
         if let hit = entries.first(where: { $0.key == key }) { return hit.image }
         let made: CGImage?
         switch key.mode {
+        case .solid: return nil // 단색은 원본을 읽지 않고 렌더러에서 직접 채운다.
         case .pixelate: made = pixelate(key.region, block: max(1, (key.size.pixelateBlock * key.pointScale).rounded()))
         case .blur: made = blur(key.region, radius: key.size.blurRadius * key.pointScale)
         }

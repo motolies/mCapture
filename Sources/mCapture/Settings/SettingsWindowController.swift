@@ -3,7 +3,7 @@ import Combine
 import MCaptureCore
 import SwiftUI
 
-/// 설정 창 (한 개만 유지). 툴바 아이콘 탭으로 일반·캡처·파일 찾기·제스처·시스템 모니터를 나누고, 탭마다 창 높이를 내용에 맞춘다
+/// 설정 창 (한 개만 유지). 툴바 아이콘 탭으로 일반·캡처·녹화·파일 찾기·제스처·시스템 모니터를 나누고, 탭마다 창 높이를 내용에 맞춘다
 ///
 /// 탭 컨트롤러는 화면만 바꾸고(툴바 스타일을 쓰지 않음) 툴바와 창 크기는 여기서 맡는다.
 /// 툴바 스타일 NSTabViewController는 창이 숨어 있을 때 뷰 자체 크기로 창을 맞춰, 직접 정한 크기와 매번 다르게 섞였다
@@ -169,6 +169,7 @@ final class SettingsWindowController {
         switch tab {
         case .general: GeneralSettingsView(model: model, updates: updates)
         case .capture: CaptureSettingsView(model: model)
+        case .recording: RecordingSettingsView(model: model)
         case .find: FindFileSettingsView(model: findFile, hotkeys: model)
         case .gesture: GestureSettingsView(model: gesture)
         case .monitor: SystemMonitorSettingsView()

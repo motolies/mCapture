@@ -1,7 +1,7 @@
 # mCapture 개발 스펙
 개인용 macOS 스크린샷 캡처·주석 앱의 개발 명세.
 
-> ℹ️ 대상 독자: 개발자(본인) | 최종 수정: 2026-12-25 | 상태: 1단계(MVP), 2단계 일상 편의, 3단계 측정·유틸, 4단계 파일 찾기, 5단계 시스템 모니터, 8단계 파일 찾기 정리(F33~F35), 9단계 디스플레이 유틸(F36) 구현 완료, 실제 조작 수동 확인 대기
+> ℹ️ 대상 독자: 개발자(본인) | 최종 수정: 2026-12-30 | 상태: 1단계(MVP), 2단계 일상 편의, 3단계 측정·유틸, 4단계 파일 찾기, 5단계 시스템 모니터, 8단계 파일 찾기 정리(F33~F35), 9단계 디스플레이 유틸(F36) 구현 완료, 실제 조작 수동 확인 대기
 
 ## 1. 목표와 범위
 
@@ -161,25 +161,25 @@ cap/
 ├── Sources/
 │   ├── MCaptureCore/        # 순수 로직 (테스트 대상)
 │   │   ├── Model/           # Annotation, EditState, CaptureDocument
-│   │   ├── Geometry/        # 사각형 계산(RectMath), CanvasTransform, WindowCentering(창 가운데 맞춤·큰 창 정책)
+│   │   ├── Geometry/        # 사각형 계산(RectMath), CanvasTransform, WindowCentering(창 가운데 맞춤·큰 창 정책), RecordingLayout(녹화 영역 구멍·컨트롤 바 위치)
 │   │   ├── Rendering/       # AnnotationRenderer, DocumentRenderer, RedactionCache, ImageEncoder, ImageSampler
 │   │   ├── Recognition/     # TextRecognizer (Vision 텍스트·바코드)
 │   │   ├── FileSearch/      # 파일 찾기: HangulText, SearchQuery, FilterToken(칩 분류), PathSelection(체크), DeletionGuard(보호 경로), DeletionPlan·DeletionExecutor(휴지통 이동·되돌리기), FileSizeCalculator, NameMatcher, FileIndex, ExclusionRules, FileIndexSnapshot, FileSearcher, FileTreeScanner(DirectoryReconciler 포함)
 │   │   ├── SystemMonitor/   # CPULoad(틱 → 사용률), MemoryUsage(앱·와이어드·압축·압력·스왑), UsageHistory, ProcessUsage(ps 파서·앱 단위 묶기), MonitorFormat(형식·임계값), CoreGridLayout(코어 링 열 수·크기)
-│   │   ├── Support/         # CancellationFlag(다른 스레드 작업 취소), History, FileNaming, HotKeySpec, KeyChord(보낼 키 조합·KeyModifiers), AppVariant(사용 중인 앱 / 개발 빌드 구분)
+│   │   ├── Support/         # CancellationFlag(다른 스레드 작업 취소), History, FileNaming, HotKeySpec, KeyChord(보낼 키 조합·KeyModifiers), RecordingKeyLabel(녹화에 보일 키 문구), AppVariant(사용 중인 앱 / 개발 빌드 구분)
 │   │   ├── Update/          # 인앱 업데이트: SemanticVersion, UpdateManifest(안내 파일), UpdateDownloader(시간·크기 제한), BundleInstaller(서명 검증·번들 교체), CommandRunner, UpdateSigner(고정 지문), UpdateStatus(상태·켜짐 판정), UpdateError, AppUpdater(확인·설치)
 │   │   ├── Gesture/         # 입력 제스처: InputDevice(장치 종류·식별), TouchFrame, InputGesture(종류·이벤트), TouchGestureRecognizer(손가락 묶음 상태 기계·Profile), GesturePipeline(장치별 인식기·직렬 큐), InputSource(소스 계약), GestureSpec(트리거 조건), GestureBinding(조건=동작 한 줄·목록 매칭), TouchFrameLog(raw 로그 형식)
 │   │   └── Multitouch/      # 비공개 MultitouchSupport 어댑터: MultitouchAPI(dlopen), MultitouchDevice(+IORegistry 열거), MultitouchCallbackRouter(C 콜백 라우팅), MultitouchInputSource(InputSource 구현), MultitouchDeviceWatcher(IOKit 연결·해제 알림)
 │   ├── gesturelab/          # 제스처 진단 CLI (swift run gesturelab): 장치 표, --raw 기록, --replay 재생, --watch 연결 알림, 임계값 플래그. 앱 번들에 들어가지 않는다
 │   └── mCapture/            # AppKit 앱
 │       ├── App/             # main, AppDelegate(perform(AppAction) 단일 분기), AppAction(공용 동작), MainMenu, StatusItem, HotKeyCenter, Preferences, SleepPreventer, DebugSnapshot(DEBUG)
-│       ├── Capture/         # ScreenCapturer, CaptureCoordinator, WindowList, ScreenRecordingPermission
+│       ├── Capture/         # ScreenCapturer, CaptureCoordinator, WindowList, ScreenRecordingPermission. 화면 녹화: ScreenRecorder(ScreenCaptureKit 스트림·제외 창 필터), RecordingFiles(형식·코덱·임시 파일·GIF 변환), RecordingStatus(진행 단계), RecordingOverlay(딤·테두리·컨트롤 바), RecordingAnnotations(클릭·키 표시), RecordingTrim(앞뒤 자르기), RecordingPreviewController(미리보기 창)
 │       ├── Overlay/         # SelectionOverlayController, OverlayPanel, SelectionView(확대경 포함)
 │       ├── Editor/          # EditorWindowController, CanvasView, EditorToolbar, EditorState, BlankCanvasWindowController(빈 캔버스)
 │       ├── Pin/             # PinPanel (화면에 고정)
 │       ├── Export/          # Exporter, ToastPanel
 │       ├── Update/          # UpdateController(확인·설치 흐름, 자동 확인 주기, 상태·문구), AppRelauncher(종료 뒤 다시 열기 도우미)
-│       ├── Settings/        # SettingsModel, 일반·캡처 탭 화면과 단축키 섹션(SettingsView), SettingsWindowController(툴바 탭·창 높이), KeyRecorder(단축키·보낼 키 공용 녹화)
+│       ├── Settings/        # SettingsModel, 일반·캡처 탭 화면과 단축키 섹션(SettingsView), 녹화 탭(RecordingSettingsView), SettingsWindowController(툴바 탭·창 높이), KeyRecorder(단축키·보낼 키 공용 녹화)
 │       ├── FindFile/        # FindFileController, FindFilePanel, FilterChipView, DeletionCardView(확인 카드), DeletionBannerView(진행·결과), SearchFieldEditor, ResultRowViews, FileIndexer(actor), FileEventWatcher, FileAccessPermission, FindFileSettingsView(설정 탭)
 │       ├── Gesture/         # GestureService(바인딩 실행·지연 열기·재연결·녹음 핸들러), GestureSettingsView(설정 탭·편집기), KeySender(CGEvent 키 보내기), AccessibilityPermission
 │       ├── Window/          # WindowCenterer(앞 앱 포커스 창을 커서 화면 가운데로: 대상 앱·쓰기 순서·실패 토스트), AccessibilityWindow(AX 창 요소 찾기·프레임 읽기/쓰기)
@@ -292,7 +292,7 @@ struct EditState: Equatable {
 | F9 | 주석 편집 | 클릭 선택, 드래그 이동, 핸들로 크기·끝점 조절(텍스트는 모서리 핸들로 글자 크기, 이미지는 비율 유지), Delete 삭제, 방향키 이동, 선택한 주석에 색상·크기·글꼴·배경 변경, 텍스트 더블클릭 편집 | 모든 편집이 실행 취소 가능 |
 | F10 | 실행 취소 | ⌘Z / ⇧⌘Z | 생성·이동·삭제·스타일·크롭 모두 되돌림 |
 | F11 | 내보내기 | ⌘C 복사(선택 영역이 있으면 그 부분만), ⌘S 저장(같은 파일 덮어쓰기), ⇧⌘S 다른 이름으로 저장, Esc는 설정된 동작 후 창 닫기 | |
-| F12 | 설정 창 | 툴바 아이콘 탭 다섯 개. **일반**: 로그인 시 실행, 화면 기록·손쉬운 사용 권한 상태, 창 가운데로 이동 단축키(F32), 버전(`Info.plist`의 버전과 빌드한 커밋, 메뉴바 아이콘 툴팁에도 표시), GitHub 저장소 링크. **캡처**: 저장 폴더, 파일 이름, 캡처 후 동작, Esc 동작, 창 그림자, 줄바꿈 제거, 캡처 단축키. **파일 찾기**: F28 설정과 그 단축키. **제스처**: F31. **시스템 모니터**: F29 설정. 단축키는 버튼을 누르고 키 조합 녹화(`KeyRecorder` 하나를 모든 탭이 나눠 씀: 녹화 중 전역 단축키 해제, 탭을 바꾸면 취소, 겹침 검사는 모든 탭의 단축키 대상). 탭마다 창 높이를 내용에 맞춤(위쪽 모서리 고정, 화면보다 길면 스크롤), 다시 열면 마지막 탭 | 변경 즉시 반영 |
+| F12 | 설정 창 | 툴바 아이콘 탭 여섯 개. **일반**: 로그인 시 실행, 화면 기록·손쉬운 사용 권한 상태, 창 가운데로 이동 단축키(F32), 버전(`Info.plist`의 버전과 빌드한 커밋, 메뉴바 아이콘 툴팁에도 표시), GitHub 저장소 링크. **캡처**: 저장 폴더, 파일 이름, 캡처 후 동작, Esc 동작, 창 그림자, 줄바꿈 제거, 캡처 단축키. **녹화**: 시작 전 대기, 영역 표시, 화질과 소리, 클릭·키 입력 표시, 완료 후 동작, 녹화 단축키(저장 폴더와 파일 이름은 캡처 탭을 따름). **파일 찾기**: F28 설정과 그 단축키. **제스처**: F31. **시스템 모니터**: F29 설정. 단축키는 버튼을 누르고 키 조합 녹화(`KeyRecorder` 하나를 모든 탭이 나눠 씀: 녹화 중 전역 단축키 해제, 탭을 바꾸면 취소, 겹침 검사는 모든 탭의 단축키 대상). 탭마다 창 높이를 내용에 맞춤(위쪽 모서리 고정, 화면보다 길면 스크롤), 다시 열면 마지막 탭 | 변경 즉시 반영 |
 | F13 | 권한 안내 | 화면 기록 권한이 없으면 시스템 요청 후 안내 창과 "시스템 설정 열기" 제공 | 권한 없이 캡처하면 빈 화면 대신 안내가 뜸 |
 | F14 | URL Scheme | `mcapture://grab/area`, `grab/fullscreen`, `settings`, `open?path=` | 터미널 `open` 명령으로 동작 |
 | F15 | 이미지 열기 | 파일 → 열기…(⇧⌘O), 메뉴바 "이미지 열기…", 에디터 캔버스에 이미지 파일을 끌어다 놓으면 새 에디터, Finder "다음으로 열기"(PNG만, `CFBundleDocumentTypes` `Alternate`라 기본 앱은 그대로). 열린 파일은 원본 경로를 기억하지 않아 ⌘S는 저장 폴더에 새 파일 | DPI로 Retina 배율 추정 |
@@ -378,10 +378,12 @@ struct EditState: Equatable {
 | 컬러 피커 | ⌃⇧6 |
 | 파일 찾기 | ⌃⇧F |
 | 창 가운데로 이동 | ⌃⇧C |
+| 영역 녹화 (녹화 중이면 중지 및 저장) | ⌃⇧R |
+| 녹화 중지 및 저장 | ⌃⇧S |
 
 > ℹ️ **참고**: macOS 기본 스크린샷 단축키(⌘⇧3~5)와 겹치지 않게 정했다. 설정에서 다른 조합으로 바꿀 수 있다.
 > 개발 빌드의 기본값은 ⌃⌥⇧ + 같은 키다([개발 빌드 분리](#개발-빌드-분리)).
-> Carbon 단축키는 다른 앱보다 먼저 키를 가져가므로 ⌃⇧F를 쓰는 앱(일부 IDE 키맵 등)에서는 그 앱의 ⌃⇧F가 동작하지 않는다. 겹치면 설정에서 바꾼다.
+> Carbon 단축키는 다른 앱보다 먼저 키를 가져가므로 ⌃⇧F를 쓰는 앱(일부 IDE 키맵 등)에서는 그 앱의 ⌃⇧F가 동작하지 않는다. ⌃⇧S는 녹화 중이 아닐 때도 등록되어 있어 마찬가지다. 겹치면 설정에서 바꾼다.
 >
 > 등록할 때 앞 동작과 같은 조합이면 뒤 동작은 등록하지 않고 토스트로 알린다(새 동작의 기본값이 바꿔 둔 단축키와 겹칠 때).
 
@@ -530,7 +532,7 @@ defaults write com.motolies.mcapture gestureBindings -array "mouse+3+swipe+left=
 | `mcapture://color` | 컬러 피커 (색 모드 오버레이) |
 | `mcapture://window/center` | 앞 앱의 포커스 창을 커서가 있는 화면 가운데로 (F32). `open`이 자기 앱을 활성화하므로 대상은 메뉴 막대를 가진 앱(직전 앱) |
 | `mcapture://settings` | 설정 창 열기 (마지막에 본 탭, 처음엔 일반) |
-| `mcapture://settings?tab=general\|capture\|find\|gesture\|monitor` | 설정 창을 그 탭으로 열기. 모르는 값이면 마지막 탭 |
+| `mcapture://settings?tab=general\|capture\|recording\|find\|gesture\|monitor` | 설정 창을 그 탭으로 열기. 모르는 값이면 마지막 탭 |
 | `mcapture://find?q=검색어` | 파일 찾기 창을 열고 검색어를 채움 (`q`는 생략 가능). 결과는 자동으로 열지 않음 |
 | `mcapture://open?path=/abs/path.png` | 이미지 파일을 에디터로 열기 |
 | `mcapture-dev://debug/samples` | (DEBUG 빌드 전용) 앞쪽 에디터에 샘플 주석(사각형·화살표·텍스트·배경 텍스트·이미지·가리기)과 선택 영역 추가 |
@@ -651,11 +653,12 @@ npm run signing:status                                     # ready인지 확인
 
 | 권한 | 용도 | 시점 |
 |---|---|---|
-| 화면 기록 | 모든 캡처 | 첫 캡처 시 시스템이 요청 |
+| 화면 기록 | 모든 캡처와 화면 녹화 | 첫 캡처 시 시스템이 요청 |
 | 파일 및 폴더 (데스크탑·문서·다운로드·iCloud Drive) | 파일 찾기 인덱스 | 처음 인덱스를 만들 때 폴더마다 시스템이 요청 (앱 시작 5초 뒤라 안내 토스트를 먼저 띄움). 거부하면 설정에 주황색으로 표시하고, 설정 창·검색 창을 열 때 다시 읽어 봄 |
 | 전체 디스크 접근 (선택) | ~/Library의 Mail·Messages·Safari 등 보호 폴더 | 요청하지 않음. 없으면 조용히 건너뜀. 설정에 상태와 "시스템 설정 열기" |
+| 마이크 (선택) | 화면 녹화의 마이크 녹음 | 설정 › 녹화에서 켠 뒤 처음 MP4를 녹화할 때 시스템이 요청(`NSMicrophoneUsageDescription`). 거부하면 토스트로 알리고 마이크 없이 녹화. hardened runtime 없이 서명하므로 오디오 입력 entitlement는 넣지 않는다 |
 | 입력 모니터링 | 필요 없음. 멀티터치 접촉 프레임과 MT 버튼 콜백은 권한 없이 수신된다(실측, F30). 진단 CLI `gesturelab`의 보조 CGEventTap만 권한이 있을 때 켜진다 | 요청하지 않음 |
-| 손쉬운 사용 (선택. macOS 27부터 "기기 제어 및 데이터 접근") | 창 가운데로 이동(F32, AX 위치·크기 쓰기)과 제스처의 "키 조합 보내기"(`CGEvent.post`). 제스처 인식과 자기 창 이동에는 필요 없다 | 창 가운데로 이동을 권한 없이 실행하면 토스트와 함께 `AXIsProcessTrustedWithOptions`(프롬프트) 후 시스템 설정을 연다(단축키는 의도한 조작). 설정 › 일반·제스처의 권한 행에서도 같은 요청. 제스처 키 보내기는 토스트만. 허용 여부는 `AXIsProcessTrusted`로 읽어 재실행 없이 반영되고, 제스처 탭은 권한이 없는 동안 1초마다, 일반 탭은 창이 열리거나 다시 키가 될 때 읽는다 |
+| 손쉬운 사용 (선택. macOS 27부터 "기기 제어 및 데이터 접근") | 창 가운데로 이동(F32, AX 위치·크기 쓰기)과 제스처의 "키 조합 보내기"(`CGEvent.post`), 화면 녹화의 키 입력 표시(`NSEvent` 전역 감시). 제스처 인식과 자기 창 이동에는 필요 없다 | 창 가운데로 이동을 권한 없이 실행하면 토스트와 함께 `AXIsProcessTrustedWithOptions`(프롬프트) 후 시스템 설정을 연다(단축키는 의도한 조작). 설정 › 일반·제스처의 권한 행에서도 같은 요청. 제스처 키 보내기는 토스트만. 허용 여부는 `AXIsProcessTrusted`로 읽어 재실행 없이 반영되고, 제스처 탭은 권한이 없는 동안 1초마다, 일반 탭은 창이 열리거나 다시 키가 될 때 읽는다 |
 
 > ℹ️ **참고**: 전체 디스크 접근 여부는 `~/Library/Application Support/com.apple.TCC/TCC.db`를 `open()`해 보는 방식이라 요청 창을 띄우지 않는다. 기본 제외 규칙에 `~/Library/Containers`·`Group Containers`·`CloudStorage`가 있는 것은 "다른 앱의 데이터"·클라우드 공급자별 요청 창이 로그인 직후 한꺼번에 뜨는 것을 막기 위해서다.
 
@@ -807,6 +810,8 @@ open "mcapture-dev://debug/snapshot?path=/tmp/snap.png"
 - [ ] 창 가운데로 이동 ⌃⌥⇧C(개발 빌드): Safari 창을 보조 모니터에 두고 커서를 주 모니터에 둔 채 누르면 주 모니터 사용 영역 가운데, 커서를 옮겨 다시 누르면 그쪽 가운데, 주 화면 위·왼쪽(음수 좌표) 디스플레이에서도. 터미널(셀 격자 재배치)·Chrome, 작은 디스플레이보다 큰 고정 크기 대화상자(줄이기 거부 → 왼쪽 위 정렬), 6K 크기 창을 내장 디스플레이로(사용 영역 크기로 줄어듦)
 - [ ] 창 가운데로 이동 예외: 전체 화면 Safari → "전체 화면 창은 옮길 수 없습니다", 창 없는 Finder·최소화만 있는 앱 → "옮길 창이 없습니다", 권한을 끈 채 누르면 토스트 + 시스템 요청 창 + 시스템 설정 → 허용 후 재실행 없이 동작하고 설정 › 일반 권한 행이 창을 다시 누르면 "허용됨". 에디터가 앞이면 에디터가 움직임(권한 무관), 핀이 키면 뒤 앱 창이 움직임, `open "mcapture-dev://window/center"`는 터미널 창이 움직임
 - [ ] 창 가운데로 이동 연결: 메뉴바 메뉴 구분선 뒤 항목과 현재 단축키, 윈도우 메뉴 항목, 설정 › 일반 "창" 섹션에서 다른 키로 녹화(겹치면 거부), 캡처 탭에는 새 행 없음, 제스처 동작 피커 도구 묶음에 "창 가운데로 이동"(3손가락 탭 바인딩으로 실행)
+- [ ] 설정 창 녹화 탭: 툴바 항목 6개가 모두 보임, 탭을 오갈 때 창 높이, 단축키 두 개 바꾸기와 겹침 거부, 키 입력 표시를 켰을 때 권한 안내 행
+- [ ] 화면 녹화: 컨트롤 바 버튼과 ⌃⇧R·⌃⇧S(쓰던 앱의 포커스 유지), 영역 표시 세 방식과 다중 모니터 딤, GIF 30초 자동 저장 안내, 마이크 권한 요청·거부 안내와 마이크만·시스템 소리와 함께 켰을 때 오디오 트랙, 실제 클릭·키 입력이 영상에 담김, 60fps 유지, 미리보기의 자르기 확정·파일 복사·휴지통 이동
 - [x] 외부 디스플레이 복구 읽기 경로(2026-11-12, LG HDR 4K·LG ULTRAFINE): 메뉴바 메뉴의 잠자기 방지 아래에 "외부 디스플레이 복구" 항목. `debug/display-status`에서 하위 메뉴 항목이 "LG HDR 4K — 정상"·"LG ULTRAFINE — 정상"(누를 수 없음)이고, 직접 읽은 EDID 256바이트가 시스템 EDID와 일치
 - [x] 외부 디스플레이 복구 적용 호출(2026-11-12, 회의실 LG TV, 앱과 같은 호출을 쓰는 시험 스크립트): 640×480·모드 9개 → 덮어쓴 뒤 vendor 7789·모드 65개·3840×2160
 - [ ] 외부 디스플레이 복구 실제 조작: 인식 실패한 TV에서 메뉴바 › 외부 디스플레이 복구 › 인식 실패한 디스플레이 복구 → "디스플레이 정보를 다시 읽는 중…" 뒤 "LG TV SSCR 정보를 적용했습니다 — 3840×2160 60Hz" 토스트와 고해상도 전환, 다시 열면 "LG TV SSCR — 정상". 케이블을 다시 꽂으면 저해상도로 돌아가고 다시 복구됨

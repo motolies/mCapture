@@ -20,6 +20,40 @@ enum EscAction: String, CaseIterable, Identifiable {
     }
 }
 
+/// 녹화하는 동안 영역 밖을 표시하는 방식
+enum RecordingRegionStyle: String, CaseIterable, Identifiable {
+    case dimBorder
+    case border
+    case none
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .dimBorder: "어둡게 + 테두리"
+        case .border: "테두리만"
+        case .none: "표시 안 함"
+        }
+    }
+}
+
+/// 녹화를 저장한 뒤의 동작
+enum RecordingCompletion: String, CaseIterable, Identifiable {
+    case preview
+    case finder
+    case none
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .preview: "미리보기"
+        case .finder: "Finder에서 보기"
+        case .none: "아무것도 안 함"
+        }
+    }
+}
+
 extension Notification.Name {
     /// 설정에서 단축키 녹화를 시작(object: true)하거나 끝냈을(false) 때
     /// 녹화 중에는 전역 단축키를 해제하고, 끝나면 저장된 설정으로 다시 등록한다
@@ -35,7 +69,18 @@ final class Preferences {
         static let hotkeyClipboardHistory = "hotkeyClipboardHistory"
         static let hotkeyCommandPalette = "hotkeyCommandPalette"
         static let hotkeyRecapture = "hotkeyRecapture"
+        static let hotkeyRecordArea = "hotkeyRecordArea"
+        static let hotkeyStopRecording = "hotkeyStopRecording"
         static let recordingCountdown = "recordingCountdown"
+        static let recordingRegionStyle = "recordingRegionStyle"
+        static let recordingFrameRate = "recordingFrameRate"
+        static let recordingMaxEdge = "recordingMaxEdge"
+        static let recordingCodec = "recordingCodec"
+        static let recordingSystemAudio = "recordingSystemAudio"
+        static let recordingMicrophone = "recordingMicrophone"
+        static let recordingClicks = "recordingClicks"
+        static let recordingKeys = "recordingKeys"
+        static let recordingCompletion = "recordingCompletion"
         static let systemAlerts = "systemAlerts"
         static let clipboardEnabled = "clipboardEnabled"
         static let historyIndexing = "historyIndexing"
@@ -111,6 +156,15 @@ final class Preferences {
             Key.clipboardEnabled: false,
             Key.systemAlerts: false,
             Key.recordingCountdown: 3,
+            Key.recordingRegionStyle: RecordingRegionStyle.dimBorder.rawValue,
+            Key.recordingFrameRate: 30,
+            Key.recordingMaxEdge: 3840,
+            Key.recordingCodec: RecordingCodec.h264.rawValue,
+            Key.recordingSystemAudio: false,
+            Key.recordingMicrophone: false,
+            Key.recordingClicks: false,
+            Key.recordingKeys: false,
+            Key.recordingCompletion: RecordingCompletion.preview.rawValue,
             Key.saveFolder: Default.saveFolder,
             Key.fileNameTemplate: FileNaming.defaultTemplate,
             Key.afterCaptureCopy: true,
@@ -176,6 +230,30 @@ final class Preferences {
         return [0, 3, 5, 10].contains(seconds) ? seconds : 3
     }
 
+    var recordingRegionStyle: RecordingRegionStyle {
+        RecordingRegionStyle(rawValue: defaults.string(forKey: Key.recordingRegionStyle) ?? "") ?? .dimBorder
+    }
+
+    /// 저장된 화질 값이 허용 목록에 없으면 기본값을 쓴다
+    func recordingFormat(gif: Bool) -> RecordingFormat {
+        let fps = defaults.integer(forKey: Key.recordingFrameRate)
+        let edge = defaults.integer(forKey: Key.recordingMaxEdge)
+        return RecordingFormat(
+            gif: gif,
+            fps: RecordingFormat.frameRates.contains(fps) ? fps : 30,
+            maxEdge: RecordingFormat.maxEdges.contains(edge) ? edge : 3840,
+            codec: RecordingCodec(rawValue: defaults.string(forKey: Key.recordingCodec) ?? "") ?? .h264
+        )
+    }
+
+    var recordingSystemAudio: Bool { defaults.bool(forKey: Key.recordingSystemAudio) }
+    var recordingMicrophone: Bool { defaults.bool(forKey: Key.recordingMicrophone) }
+    var recordingClicks: Bool { defaults.bool(forKey: Key.recordingClicks) }
+    var recordingKeys: Bool { defaults.bool(forKey: Key.recordingKeys) }
+    var recordingCompletion: RecordingCompletion {
+        RecordingCompletion(rawValue: defaults.string(forKey: Key.recordingCompletion) ?? "") ?? .preview
+    }
+
     var afterCaptureCopy: Bool { defaults.bool(forKey: Key.afterCaptureCopy) }
     var afterCaptureSave: Bool { defaults.bool(forKey: Key.afterCaptureSave) }
     var afterCaptureOpenEditor: Bool { defaults.bool(forKey: Key.afterCaptureOpenEditor) }
@@ -209,6 +287,8 @@ final class Preferences {
         case .recapture: (Key.hotkeyRecapture, AppVariant.current.defaultHotkey(key: "2"))
         case .commandPalette: (Key.hotkeyCommandPalette, AppVariant.current.defaultHotkey(key: "k"))
         case .clipboardHistory: (Key.hotkeyClipboardHistory, AppVariant.current.defaultHotkey(key: "v"))
+        case .recordArea: (Key.hotkeyRecordArea, AppVariant.current.defaultHotkey(key: "r"))
+        case .stopRecording: (Key.hotkeyStopRecording, AppVariant.current.defaultHotkey(key: "s"))
         case .area: (Key.hotkeyArea, Default.hotkeyArea)
         case .fullscreen: (Key.hotkeyFullscreen, Default.hotkeyFullscreen)
         case .window: (Key.hotkeyWindow, Default.hotkeyWindow)

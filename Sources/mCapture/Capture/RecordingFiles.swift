@@ -16,13 +16,45 @@ enum RecordingError: LocalizedError {
     }
 }
 
-struct RecordingFormat {
-    let gif: Bool
-    var fps: Int32 { gif ? 10 : 30 }
+/// MP4 녹화의 비디오 코덱
+enum RecordingCodec: String, CaseIterable, Identifiable {
+    case h264
+    case hevc
 
-    /// H.264에 맞게 짝수 크기로 맞추고 원본을 확대하지 않는다.
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .h264: "H.264 (호환성)"
+        case .hevc: "HEVC (작은 용량)"
+        }
+    }
+
+    var type: AVVideoCodecType { self == .hevc ? .hevc : .h264 }
+}
+
+struct RecordingFormat {
+    /// GIF 최대 길이(초)
+    static let gifSeconds = 30
+    static let frameRates = [15, 30, 60]
+    static let maxEdges = [3840, 1920, 1280]
+    let gif: Bool
+    let fps: Int32
+    /// 긴 변의 상한(픽셀)
+    let maxEdge: CGFloat
+    let codec: RecordingCodec
+
+    /// GIF는 화질 설정과 무관하게 10fps·1280으로 고정한다. 중간 영상도 항상 H.264로 만든다.
+    init(gif: Bool, fps: Int = 30, maxEdge: Int = 3840, codec: RecordingCodec = .h264) {
+        self.gif = gif
+        self.fps = gif ? 10 : Int32(fps)
+        self.maxEdge = gif ? 1280 : CGFloat(maxEdge)
+        self.codec = gif ? .h264 : codec
+    }
+
+    /// 인코더에 맞게 짝수 크기로 맞추고 원본을 확대하지 않는다.
     func dimensions(pixels: CGSize) -> (width: Int, height: Int) {
-        let scale = min(1, (gif ? 1280 : 3840) / max(pixels.width, pixels.height))
+        let scale = min(1, maxEdge / max(pixels.width, pixels.height))
         func even(_ value: CGFloat) -> Int { max(2, Int((value * scale / 2).rounded()) * 2) }
         return (even(pixels.width), even(pixels.height))
     }
@@ -30,7 +62,7 @@ struct RecordingFormat {
     /// 원본의 가변 프레임 간격과 무관하게 0.1초마다 정지 영상을 선택한다.
     static func gifTimes(seconds: Double) -> [CMTime] {
         guard seconds.isFinite, seconds > 0 else { return [] }
-        return (0..<Int(ceil(min(seconds, 30) * 10))).map { CMTime(value: Int64($0), timescale: 10) }
+        return (0..<Int(ceil(min(seconds, Double(gifSeconds)) * 10))).map { CMTime(value: Int64($0), timescale: 10) }
     }
 }
 

@@ -32,7 +32,11 @@ struct ProductivityTests {
         #expect(prefs.annotationRedactMode == .solid)
         prefs.annotationRedactMode = .pixelate
         #expect(Preferences(defaults: defaults).annotationRedactMode == .pixelate)
-        #expect(HotKeyCenter.Action.allCases.suffix(3).map { prefs.hotkey(for: $0).key } == ["2", "k", "v"])
+        #expect(HotKeyCenter.Action.allCases.suffix(5).map { prefs.hotkey(for: $0).key } == ["2", "k", "v", "r", "s"])
+        #expect(Set(HotKeyCenter.Action.allCases.map { prefs.hotkey(for: $0).stringValue }).count == HotKeyCenter.Action.allCases.count)
+        #expect(prefs.recordingRegionStyle == .dimBorder)
+        defaults.set("unknown", forKey: Preferences.Key.recordingRegionStyle)
+        #expect(prefs.recordingRegionStyle == .dimBorder)
         let conflict = prefs.hotkey(for: .recapture)
         prefs.setHotkey(conflict, for: .window)
         #expect(HotKeyCenter.Action.allCases.first { prefs.hotkey(for: $0) == conflict } == .window)

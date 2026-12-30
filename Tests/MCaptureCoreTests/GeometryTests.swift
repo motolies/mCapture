@@ -360,3 +360,43 @@ struct HitTesterTests {
         #expect(dragged.shape == .rectangle(CGRect(x: 0, y: 30, width: 60, height: 30)))
     }
 }
+
+@Suite("RecordingLayout")
+struct RecordingLayoutTests {
+    let visible = CGRect(x: 0, y: 60, width: 1000, height: 700)
+    let bar = CGSize(width: 200, height: 40)
+
+    @Test func 상단_원점_영역을_전역_좌표로_바꾼다() {
+        let region = CGRect(x: 10, y: 20, width: 100, height: 50)
+        #expect(RecordingLayout.hole(region: region, screen: CGRect(x: 0, y: 0, width: 1000, height: 800))
+            == CGRect(x: 10, y: 730, width: 100, height: 50))
+        // 주 화면 왼쪽 아래에 놓인 보조 화면
+        #expect(RecordingLayout.hole(region: region, screen: CGRect(x: -500, y: -300, width: 500, height: 400))
+            == CGRect(x: -490, y: 30, width: 100, height: 50))
+    }
+
+    @Test func 바는_아래_위_안쪽_순으로_놓는다() {
+        let middle = CGRect(x: 400, y: 300, width: 200, height: 200)
+        #expect(RecordingLayout.barOrigin(hole: middle, visible: visible, size: bar) == CGPoint(x: 400, y: 250))
+        let low = CGRect(x: 400, y: 80, width: 200, height: 200)
+        #expect(RecordingLayout.barOrigin(hole: low, visible: visible, size: bar) == CGPoint(x: 400, y: 290))
+        let tall = CGRect(x: 400, y: 80, width: 200, height: 670)
+        #expect(RecordingLayout.barOrigin(hole: tall, visible: visible, size: bar) == CGPoint(x: 400, y: 90))
+    }
+
+    @Test func 바는_사용_영역을_벗어나지_않는다() {
+        // 경계에 딱 맞으면 아래에 둔다
+        let exact = CGRect(x: 0, y: 110, width: 20, height: 20)
+        #expect(RecordingLayout.barOrigin(hole: exact, visible: visible, size: bar) == CGPoint(x: 0, y: 60))
+        // Dock 뒤까지 고른 화면 전체 영역은 안쪽 하단이 사용 영역 아래로 내려가지 않는다
+        let whole = CGRect(x: 0, y: 0, width: 1000, height: 800)
+        #expect(RecordingLayout.barOrigin(hole: whole, visible: visible, size: bar) == CGPoint(x: 400, y: 60))
+        // 오른쪽 끝, Dock 안쪽의 작은 영역은 위쪽에 놓인다
+        let corner = CGRect(x: 980, y: 10, width: 20, height: 45)
+        #expect(RecordingLayout.barOrigin(hole: corner, visible: visible, size: bar) == CGPoint(x: 800, y: 65))
+    }
+
+    @Test func 전체_화면은_하단_가운데() {
+        #expect(RecordingLayout.barOrigin(hole: nil, visible: visible, size: bar) == CGPoint(x: 400, y: 70))
+    }
+}

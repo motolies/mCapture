@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import MCaptureCore
 
 /// 녹화·스크롤 캡처가 읽고 있는 화면의 구성
@@ -32,8 +33,9 @@ final class CaptureCoordinator {
     var blocksGestures: Bool {
         Self.blocksGestures(isCapturing: isCapturing, isRecording: recorder?.phase == .recording, isScrolling: scroller != nil)
     }
-    var recordingStatus: ((String?) -> Void)?
+    var recordingStatus: ((RecordingStatus?) -> Void)?
     private var recorder: ScreenRecorder?
+    private var recordingOverlay: RecordingOverlay?
     var hasRecording: Bool { recorder != nil }
     private var scroller: ScrollCapture?
     /// 진행 중인 녹화·스크롤 캡처의 대상 화면
@@ -42,6 +44,9 @@ final class CaptureCoordinator {
     private var captureTask: Task<Void, Never>?
     private var editors: [EditorWindowController] = []
     private var pins: [PinPanel] = []
+    private var recordingPreviews: [RecordingPreviewController] = []
+    /// 종료를 기다리는 동안 저장된 녹화는 곧 닫힐 미리보기 창을 띄우지 않는다
+    private var isQuitting = false
     /// 빈 캔버스는 하나만 띄운다. 다시 요청하면 그 창을 앞으로 가져온다
     private var blankCanvas: BlankCanvasWindowController?
 
@@ -69,6 +74,7 @@ final class CaptureCoordinator {
     /// 녹화·스크롤 캡처는 대상 화면이 그대로면 계속하고, 바뀌었으면 그때까지의 결과를 남기고 끝낸다.
     func screenChanged() {
         lastRegion = nil
+        recordingOverlay?.screensChanged()
         if let activeDisplay, activeDisplay.remains(in: NSScreen.screens.compactMap { CaptureDisplay($0) }) { return }
         if hasRecording { stopRecording() }
         else if let scroller { scroller.finishEarly() }
@@ -128,7 +134,12 @@ final class CaptureCoordinator {
     }
 
     /// 선택 직후 포커스를 복원하고, 화면 좌표는 픽셀에서 디스플레이의 로컬 포인트로 한 번만 변환한다.
+    /// 이미 녹화 중이면 새로 시작하지 않고 중지한다. 메뉴·제스처·단축키가 같은 토글로 동작한다.
     func record(gif: Bool, fullscreen: Bool) {
+        if hasRecording {
+            stopRecording()
+            return
+        }
         let originalScreen = NSScreen.underMouse
         let appName = NSWorkspace.shared.frontmostApplication?.localizedName
         run {
@@ -151,18 +162,91 @@ final class CaptureCoordinator {
             let recorder = ScreenRecorder()
             self.recorder = recorder
             self.activeDisplay = CaptureDisplay(screen)
-            self.recordingStatus?("준비 중")
+            let overlay = self.makeRecordingOverlay(screen: screen, rect: rect)
+            let annotations = RecordingAnnotations(
+                frame: overlay.recordedFrame, clicks: self.preferences.recordingClicks, keys: self.preferences.recordingKeys,
+                includesOwnApp: self.preferences.includeAppWindows, ignoredWindowIDs: { overlay.windowIDs }
+            )
+            let update = { (status: RecordingStatus) in
+                self.recordingStatus?(status)
+                overlay.update(status)
+                switch status {
+                case .recording: annotations?.start()
+                case .finishing: annotations?.close()
+                case .preparing, .countdown: break
+                }
+            }
+            update(.preparing)
+            overlay.show()
+            annotations?.show()
             defer {
+                annotations?.close()
+                overlay.close()
+                self.recordingOverlay = nil
                 self.recorder = nil
                 self.activeDisplay = nil
                 self.recordingStatus?(nil)
             }
-            try await self.countdown(gif ? "GIF 녹화" : "화면 녹화", seconds: self.preferences.recordingCountdown, screen: screen)
+            let microphone = !gif && self.preferences.recordingMicrophone ? await self.prepareMicrophone(on: screen) : false
+            try await CaptureCountdown.wait(seconds: self.preferences.recordingCountdown) { update(.countdown($0)) }
+            try Task.checkCancellation()
+            update(.preparing)
             let url = try await recorder.record(screen: screen, rect: rect, gif: gif, preferences: self.preferences,
-                                                appName: appName) { self.recordingStatus?($0) }
-            ToastPanel.show("녹화 저장됨 · \(url.lastPathComponent)", on: screen)
-            NSWorkspace.shared.activateFileViewerSelecting([url])
+                                                appName: appName, hidden: overlay.windowIDs,
+                                                shown: annotations?.windowIDs ?? [],
+                                                microphone: microphone, status: update)
+            ToastPanel.show(recorder.reachedLimit ? "GIF 최대 \(RecordingFormat.gifSeconds)초에 도달해 저장했습니다"
+                            : "녹화 저장됨 · \(url.lastPathComponent)", on: screen)
+            await self.finishRecording(url, screen: screen)
         }
+    }
+
+    /// 설정한 완료 후 동작을 실행한다. 종료 중이면 미리보기 대신 Finder로 저장 위치를 알린다.
+    private func finishRecording(_ url: URL, screen: NSScreen) async {
+        switch preferences.recordingCompletion {
+        case .none: return
+        case .preview where !isQuitting:
+            showRecordingPreview(url, pixelSize: await RecordingPreviewController.pixelSize(of: url), screen: screen)
+        case .preview, .finder: NSWorkspace.shared.activateFileViewerSelecting([url])
+        }
+    }
+
+    /// 녹화마다 새 창을 띄우고 닫힐 때까지만 보관한다.
+    private func showRecordingPreview(_ url: URL, pixelSize: CGSize, screen: NSScreen) {
+        let preview = RecordingPreviewController(url: url, pixelSize: pixelSize, screen: screen,
+                                                 avoiding: recordingPreviews.compactMap(\.window))
+        preview.onClose = { [weak self] closed in
+            self?.recordingPreviews.removeAll { $0 === closed }
+            self?.updateActivationPolicy()
+        }
+        recordingPreviews.append(preview)
+        updateActivationPolicy()
+        NSApp.activate()
+        preview.present()
+    }
+
+    /// 마이크 권한을 확인하고 처음이면 묻는다. 쓸 수 없으면 알리고 마이크 없이 녹화하게 한다.
+    private func prepareMicrophone(on screen: NSScreen) async -> Bool {
+        guard await AVCaptureDevice.requestAccess(for: .audio) else {
+            ToastPanel.show("마이크 권한이 없어 마이크 없이 녹화합니다", systemImage: "mic.slash.fill", tint: .orange,
+                            duration: .seconds(3), on: screen)
+            return false
+        }
+        guard AVCaptureDevice.default(for: .audio) != nil else {
+            ToastPanel.show("연결된 마이크가 없어 마이크 없이 녹화합니다", systemImage: "mic.slash.fill", tint: .orange,
+                            duration: .seconds(3), on: screen)
+            return false
+        }
+        return true
+    }
+
+    /// 컨트롤 바의 버튼은 메뉴·단축키와 같은 중지·취소를 부른다.
+    private func makeRecordingOverlay(screen: NSScreen, rect: CGRect?) -> RecordingOverlay {
+        let overlay = RecordingOverlay(screen: screen, rect: rect, style: preferences.recordingRegionStyle)
+        overlay.onStop = { [weak self] in self?.stopRecording() }
+        overlay.onCancel = { [weak self] in self?.cancelRecording() }
+        recordingOverlay = overlay
+        return overlay
     }
 
     /// 준비 중에는 파일을 만들지 않고, 녹화가 시작된 뒤에는 종료 콜백을 기다린다.
@@ -176,8 +260,19 @@ final class CaptureCoordinator {
         if hasRecording { captureTask?.cancel() }
     }
 
-    /// 일반 종료와 업데이트 재시작 모두 파일 확정 또는 취소 정리가 끝날 때까지 기다린다.
+    /// 녹화를 정리하고, 자르던 영상의 내보내기까지 마친 뒤 종료하게 한다.
     func prepareToQuit() async -> Bool {
+        isQuitting = true
+        guard await finishRecordingBeforeQuit() else {
+            isQuitting = false
+            return false
+        }
+        for preview in recordingPreviews { await preview.waitForExport() }
+        return true
+    }
+
+    /// 일반 종료와 업데이트 재시작 모두 파일 확정 또는 취소 정리가 끝날 때까지 기다린다.
+    private func finishRecordingBeforeQuit() async -> Bool {
         guard let recorder else { return true }
         if recorder.phase == .preparing {
             cancelRecording()
@@ -458,8 +553,8 @@ final class CaptureCoordinator {
         return editor
     }
 
-    /// 에디터나 빈 캔버스가 열려 있을 때만 Dock 아이콘과 메뉴 막대를 보인다
+    /// 에디터·빈 캔버스·녹화 미리보기가 열려 있을 때만 Dock 아이콘과 메뉴 막대를 보인다
     private func updateActivationPolicy() {
-        NSApp.setActivationPolicy(editors.isEmpty && blankCanvas == nil ? .accessory : .regular)
+        NSApp.setActivationPolicy(editors.isEmpty && blankCanvas == nil && recordingPreviews.isEmpty ? .accessory : .regular)
     }
 }

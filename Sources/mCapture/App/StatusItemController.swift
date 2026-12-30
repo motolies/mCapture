@@ -107,7 +107,8 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     }
 
     /// 녹화 중에는 중지·취소를 최상단으로 올리고 메뉴바에도 경과 시간을 표시한다.
-    func showRecording(_ label: String?) {
+    func showRecording(_ status: RecordingStatus?) {
+        let label = status?.label
         for control in recordingItems { control.isHidden = label == nil }
         statusItem.length = label == nil ? NSStatusItem.squareLength : NSStatusItem.variableLength
         statusItem.button?.imagePosition = label == nil ? .imageOnly : .imageLeading

@@ -16,6 +16,8 @@ final class HotKeyCenter {
         case recapture = 8
         case commandPalette = 9
         case clipboardHistory = 10
+        case recordArea = 11
+        case stopRecording = 12
 
         var id: UInt32 { rawValue }
 
@@ -32,6 +34,8 @@ final class HotKeyCenter {
             case .commandPalette: .commandPalette
             case .clipboardHistory: .clipboardHistory
             case .centerWindow: .centerWindow
+            case .recordArea: .recordArea
+            case .stopRecording: .stopRecording
             }
         }
 

@@ -377,3 +377,27 @@ struct AppVersionTests {
         #expect(AppVersion(infoDictionary: ["CFBundleShortVersionString": " ", "CFBundleVersion": 3]).displayString == "알 수 없음")
     }
 }
+
+@Suite("RecordingKeyLabel")
+struct RecordingKeyLabelTests {
+    private func text(_ chord: String) -> String? {
+        KeyChord(string: chord).flatMap { RecordingKeyLabel.text(keyCode: $0.key.keyCode, modifiers: $0.modifiers) }
+    }
+
+    @Test(arguments: [
+        ("cmd+c", "⌘C"), ("ctrl+shift+4", "⌃⇧4"), ("opt+left", "⌥←"), ("cmd+comma", "⌘,"), ("return", "↩"), ("escape", "⎋"),
+        ("shift+tab", "⇧⇥"), ("up", "↑"), ("delete", "⌫"), ("forwarddelete", "⌦"), ("space", "Space"), ("f5", "F5"),
+    ])
+    func 조합과_특수_키는_표시한다(chord: String, expected: String) {
+        #expect(text(chord) == expected)
+    }
+
+    @Test func 입력_내용이_드러나는_키는_표시하지_않는다() {
+        for key in KeyChord.keys where key.group == .character {
+            #expect(RecordingKeyLabel.text(keyCode: key.keyCode, modifiers: []) == nil)
+            #expect(RecordingKeyLabel.text(keyCode: key.keyCode, modifiers: .shift) == nil)
+        }
+        // 표에 없는 키(숫자 패드 1)
+        #expect(RecordingKeyLabel.text(keyCode: 83, modifiers: .command) == nil)
+    }
+}

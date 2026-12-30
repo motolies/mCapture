@@ -113,6 +113,7 @@ final class SettingsModel: ObservableObject {
 enum SettingsTab: String, CaseIterable {
     case general
     case capture
+    case recording
     case find
     case gesture
     case monitor
@@ -124,6 +125,7 @@ enum SettingsTab: String, CaseIterable {
         switch self {
         case .general: "일반"
         case .capture: "캡처"
+        case .recording: "녹화"
         case .find: "파일 찾기"
         case .gesture: "제스처"
         case .monitor: "시스템 모니터"
@@ -135,6 +137,7 @@ enum SettingsTab: String, CaseIterable {
         switch self {
         case .general: "gearshape"
         case .capture: "camera.viewfinder"
+        case .recording: "record.circle"
         case .find: "magnifyingglass"
         case .gesture: "magicmouse"
         case .monitor: "gauge.with.dots.needle.bottom.50percent"
@@ -237,7 +240,6 @@ struct CaptureSettingsView: View {
     @ObservedObject var model: SettingsModel
     @AppStorage(Preferences.Key.historyEnabled) private var history = true
     @AppStorage(Preferences.Key.historyIndexing) private var indexing = true
-    @AppStorage(Preferences.Key.recordingCountdown) private var countdown = 3
     @AppStorage(Preferences.Key.saveFolder) private var saveFolder = Preferences.Default.saveFolder
     @AppStorage(Preferences.Key.fileNameTemplate) private var fileNameTemplate = FileNaming.defaultTemplate
     @AppStorage(Preferences.Key.afterCaptureCopy) private var afterCopy = true
@@ -283,11 +285,6 @@ struct CaptureSettingsView: View {
                 Text("색인을 끄면 인식한 글자를 지웁니다. 파일 경로와 시각은 히스토리에서 지울 수 있습니다.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Section("화면 녹화 · GIF") {
-                Picker("녹화 시작 전 대기", selection: $countdown) {
-                    ForEach([0, 3, 5, 10], id: \.self) { Text($0 == 0 ? "즉시" : "\($0)초").tag($0) }
-                }
-            }
             Section("캡처 대상") {
                 Toggle("mCapture 창도 캡처에 포함", isOn: $includeAppWindows)
                 Text("에디터, 설정, 고정 이미지 등 mCapture 창을 포함합니다. 텍스트 인식과 컬러 피커에도 적용됩니다.")
@@ -315,7 +312,7 @@ struct CaptureSettingsView: View {
                 Toggle("줄바꿈 제거 (줄을 공백으로 이어 붙임)", isOn: $ocrJoinLines)
             }
 
-            // 파일 찾기(파일 찾기 탭)·창 가운데로 이동(일반 탭) 외의 동작은 모두 이 탭에 둔다 (새 동작도 따로 정하지 않으면 여기에 나온다)
+            // 녹화(녹화 탭)·파일 찾기(파일 찾기 탭)·창 가운데로 이동과 명령 팔레트·클립보드(일반 탭) 외의 동작은 모두 이 탭에 둔다 (새 동작도 따로 정하지 않으면 여기에 나온다)
             HotKeySettingsSection(model: model, actions: [.area, .recapture, .fullscreen, .window, .ocr, .color])
         }
         .formStyle(.grouped)

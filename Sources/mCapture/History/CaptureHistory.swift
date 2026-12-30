@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import ImageIO
 import MCaptureCore
 import SwiftUI
@@ -166,10 +167,16 @@ enum HistoryWindow {
     }
 }
 
+/// 읽어 온 썸네일. Command Line Tools에는 @State 매크로 플러그인이 없어 ObservableObject로 둔다
+@MainActor
+private final class HistoryThumbnailState: ObservableObject {
+    @Published var image: NSImage?
+}
+
 /// 원본 이미지를 목록에 누적하지 않고 표시 크기에 맞는 썸네일만 만든다.
 struct HistoryThumbnail: View {
     let source: Source
-    @State private var image: NSImage?
+    @StateObject private var state = HistoryThumbnailState()
 
     enum Source: Sendable {
         case file(URL)
@@ -178,14 +185,14 @@ struct HistoryThumbnail: View {
 
     var body: some View {
         Group {
-            if let image { Image(nsImage: image).resizable().scaledToFit() }
+            if let image = state.image { Image(nsImage: image).resizable().scaledToFit() }
             else { Image(systemName: "photo").foregroundStyle(.secondary) }
         }
         .frame(width: 84, height: 52)
         .task {
             let thumbnail = await Self.thumbnail(source)
             if !Task.isCancelled, let thumbnail {
-                image = NSImage(cgImage: thumbnail.cgImage, size: .zero)
+                state.image = NSImage(cgImage: thumbnail.cgImage, size: .zero)
             }
         }
     }
@@ -202,24 +209,30 @@ struct HistoryThumbnail: View {
     }
 }
 
+/// 기록 목록의 검색어·선택·삭제 확인 상태. Command Line Tools에는 @State 매크로 플러그인이 없어 ObservableObject로 둔다
+@MainActor
+private final class CaptureHistoryState: ObservableObject {
+    @Published var query = ""
+    @Published var selection = Set<Int64>()
+    @Published var confirming = false
+}
+
 private struct CaptureHistoryView: View {
     @ObservedObject var history: CaptureHistory
     let exporter: Exporter
     let open: (URL) -> Void
     let compare: ([URL]) -> Void
     let pin: (CaptureDocument) -> Void
-    @State private var query = ""
-    @State private var selection = Set<Int64>()
-    @State private var confirming = false
+    @StateObject private var state = CaptureHistoryState()
 
-    private var results: [CaptureEntry] { history.entries.filter { $0.matches(query) } }
-    private var selected: [CaptureEntry] { results.filter { selection.contains($0.id) } }
+    private var results: [CaptureEntry] { history.entries.filter { $0.matches(state.query) } }
+    private var selected: [CaptureEntry] { results.filter { state.selection.contains($0.id) } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            TextField(history.indexing ? "파일명 또는 이미지 속 텍스트 검색" : "파일명 검색", text: $query)
+            TextField(history.indexing ? "파일명 또는 이미지 속 텍스트 검색" : "파일명 검색", text: $state.query)
                 .textFieldStyle(.roundedBorder)
-            List(results, selection: $selection) { entry in
+            List(results, selection: $state.selection) { entry in
                 HStack {
                     HistoryThumbnail(source: .file(entry.url))
                     VStack(alignment: .leading, spacing: 3) {
@@ -236,7 +249,7 @@ private struct CaptureHistoryView: View {
             .overlay {
                 if results.isEmpty {
                     Text(history.storageError ? "기록을 읽지 못했습니다." :
-                         (query.isEmpty ? "저장한 이미지가 없습니다." : "검색 결과가 없습니다."))
+                         (state.query.isEmpty ? "저장한 이미지가 없습니다." : "검색 결과가 없습니다."))
                         .foregroundStyle(.secondary)
                 }
             }
@@ -257,7 +270,7 @@ private struct CaptureHistoryView: View {
                     .disabled(selected.isEmpty)
                 Spacer()
                 Button("기록 제거") { history.remove(selected) }.disabled(selected.isEmpty)
-                Button("전체 지우기…") { confirming = true }.disabled(history.entries.isEmpty && !history.storageError)
+                Button("전체 지우기…") { state.confirming = true }.disabled(history.entries.isEmpty && !history.storageError)
             }
             HStack {
                 Text("최근 100개 · ⌘클릭으로 여러 개 선택 · 기록을 지워도 원본 파일은 유지됩니다.")
@@ -269,7 +282,7 @@ private struct CaptureHistoryView: View {
             }
         }
         .padding()
-        .alert("전체 기록과 인식한 내용을 지울까요?", isPresented: $confirming) {
+        .alert("전체 기록과 인식한 내용을 지울까요?", isPresented: $state.confirming) {
             Button("취소", role: .cancel) {}
             Button("전체 지우기", role: .destructive) { history.clear() }
         }

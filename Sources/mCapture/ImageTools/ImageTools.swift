@@ -1,3 +1,4 @@
+import Combine
 import MCaptureCore
 import SwiftUI
 import UniformTypeIdentifiers
@@ -92,33 +93,49 @@ private struct CompositionView: View {
         case pair = "좌우 보기", slider = "슬라이더", diff = "차이 강조"
     }
 
-    @State var inputs: [ImageInput]
+    /// 합성 창의 입력 순서와 조절값. Command Line Tools에는 @State 매크로 플러그인이 없어 ObservableObject로 둔다
+    @MainActor
+    private final class Model: ObservableObject {
+        @Published var inputs: [ImageInput]
+        @Published var mode: Mode = .pair
+        @Published var split = 0.5
+        @Published var tolerance = 0.0
+        @Published var vertical = true
+        @Published var alignment: ImageComposition.Alignment = .start
+        @Published var spacing = 0
+        @Published var transparent = true
+        @Published var background = Color.white
+        @Published var completed: CompositionRequest?
+        @Published var result: CGImage?
+        @Published var saving = false
+
+        init(inputs: [ImageInput]) { self.inputs = inputs }
+    }
+
+    @StateObject private var state: Model
     let comparison: Bool
     let exporter: Exporter
     let open: (CGImage) -> Void
-    @State private var mode: Mode = .pair
-    @State private var split = 0.5
-    @State private var tolerance = 0.0
-    @State private var vertical = true
-    @State private var alignment: ImageComposition.Alignment = .start
-    @State private var spacing = 0
-    @State private var transparent = true
-    @State private var background = Color.white
-    @State private var completed: CompositionRequest?
-    @State private var result: CGImage?
-    @State private var saving = false
+
+    /// 처음 받은 이미지 목록만 상태의 초기값으로 쓴다.
+    init(inputs: [ImageInput], comparison: Bool, exporter: Exporter, open: @escaping (CGImage) -> Void) {
+        _state = StateObject(wrappedValue: Model(inputs: inputs))
+        self.comparison = comparison
+        self.exporter = exporter
+        self.open = open
+    }
 
     private var request: CompositionRequest {
-        let view: ImageComposition.Comparison = switch mode {
+        let view: ImageComposition.Comparison = switch state.mode {
         case .pair: .sideBySide
-        case .slider: .slider(split)
-        case .diff: .difference(UInt8(tolerance))
+        case .slider: .slider(state.split)
+        case .diff: .difference(UInt8(state.tolerance))
         }
-        let color = NSColor(background).usingColorSpace(.sRGB) ?? .white
+        let color = NSColor(state.background).usingColorSpace(.sRGB) ?? .white
         let fill = RGBAColor(red: color.redComponent, green: color.greenComponent, blue: color.blueComponent)
-        return CompositionRequest(images: inputs.map(\.image), comparison: comparison ? view : nil,
-                                  vertical: vertical, alignment: alignment, spacing: spacing,
-                                  background: transparent ? nil : fill)
+        return CompositionRequest(images: state.inputs.map(\.image), comparison: comparison ? view : nil,
+                                  vertical: state.vertical, alignment: state.alignment, spacing: state.spacing,
+                                  background: state.transparent ? nil : fill)
     }
 
     var body: some View {
@@ -134,13 +151,13 @@ private struct CompositionView: View {
             Divider()
             VStack {
                 ZStack {
-                    if let result {
+                    if let result = state.result {
                         Image(decorative: result, scale: 1).resizable().scaledToFit()
-                    } else if completed == current {
+                    } else if state.completed == current {
                         ContentUnavailableView("이미지 생성 실패", systemImage: "photo",
                                                description: Text("이미지 크기와 메모리를 확인하세요. 결과는 최대 1억 픽셀입니다."))
                     }
-                    if completed != current {
+                    if state.completed != current {
                         ProgressView().controlSize(.small).padding(8).background(.regularMaterial, in: Capsule())
                     }
                 }
@@ -148,12 +165,12 @@ private struct CompositionView: View {
                 .padding()
                 .background(.quaternary)
                 HStack {
-                    if let result { Text("\(result.width) × \(result.height) px").foregroundStyle(.secondary) }
+                    if let result = state.result { Text("\(result.width) × \(result.height) px").foregroundStyle(.secondary) }
                     Spacer()
-                    Button("PNG 저장") { save() }.disabled(saving)
-                    Button("편집기에서 열기") { if let result { open(result) } }.keyboardShortcut(.defaultAction)
+                    Button("PNG 저장") { save() }.disabled(state.saving)
+                    Button("편집기에서 열기") { if let result = state.result { open(result) } }.keyboardShortcut(.defaultAction)
                 }
-                .disabled(completed != current || result == nil)
+                .disabled(state.completed != current || state.result == nil)
                 .padding([.horizontal, .bottom])
             }
         }
@@ -162,14 +179,14 @@ private struct CompositionView: View {
             do { try await Task.sleep(for: .milliseconds(70)) } catch { return }
             let output = await current.render()
             guard !Task.isCancelled else { return }
-            result = output?.cgImage
-            completed = current
+            state.result = output?.cgImage
+            state.completed = current
         }
     }
 
     private var inputList: some View {
-        List(inputs.indices, id: \.self) { index in
-            let item = inputs[index]
+        List(state.inputs.indices, id: \.self) { index in
+            let item = state.inputs[index]
             HStack {
                 Image(decorative: item.image.cgImage, scale: 1).resizable().scaledToFit().frame(width: 36, height: 36)
                 VStack(alignment: .leading) {
@@ -178,9 +195,9 @@ private struct CompositionView: View {
                     Text(verbatim: item.name).lineLimit(1).truncationMode(.middle).help(item.name)
                 }
                 Spacer()
-                Button("위로", systemImage: "chevron.up") { inputs.swapAt(index, index - 1) }.disabled(index == 0)
-                Button("아래로", systemImage: "chevron.down") { inputs.swapAt(index, index + 1) }
-                    .disabled(index == inputs.count - 1)
+                Button("위로", systemImage: "chevron.up") { state.inputs.swapAt(index, index - 1) }.disabled(index == 0)
+                Button("아래로", systemImage: "chevron.down") { state.inputs.swapAt(index, index + 1) }
+                    .disabled(index == state.inputs.count - 1)
             }
         }
         .buttonStyle(.borderless)
@@ -188,44 +205,44 @@ private struct CompositionView: View {
     }
 
     @ViewBuilder private var compareControls: some View {
-        Picker("보기", selection: $mode) {
+        Picker("보기", selection: $state.mode) {
             ForEach(Mode.allCases, id: \.self) { Text($0.rawValue) }
         }.labelsHidden().pickerStyle(.segmented)
-        switch mode {
+        switch state.mode {
         case .pair: Text("왼쪽 원본 · 오른쪽 변경").foregroundStyle(.secondary)
         case .slider:
-            Slider(value: $split, in: 0...1) { Text("경계 \(Int(split * 100))%") }
+            Slider(value: $state.split, in: 0...1) { Text("경계 \(Int(state.split * 100))%") }
         case .diff:
-            Text("허용치 \(Int(tolerance)) 초과 시 분홍색 표시")
-            Slider(value: $tolerance, in: 0...255, step: 1).accessibilityLabel("픽셀 차이 허용치")
+            Text("허용치 \(Int(state.tolerance)) 초과 시 분홍색 표시")
+            Slider(value: $state.tolerance, in: 0...255, step: 1).accessibilityLabel("픽셀 차이 허용치")
         }
     }
 
     @ViewBuilder private var stitchControls: some View {
-        Picker("방향", selection: $vertical) {
+        Picker("방향", selection: $state.vertical) {
             Text("세로").tag(true)
             Text("가로").tag(false)
         }.pickerStyle(.segmented)
-        Picker("정렬", selection: $alignment) {
-            Text(vertical ? "왼쪽" : "위").tag(ImageComposition.Alignment.start)
+        Picker("정렬", selection: $state.alignment) {
+            Text(state.vertical ? "왼쪽" : "위").tag(ImageComposition.Alignment.start)
             Text("가운데").tag(ImageComposition.Alignment.center)
-            Text(vertical ? "오른쪽" : "아래").tag(ImageComposition.Alignment.end)
+            Text(state.vertical ? "오른쪽" : "아래").tag(ImageComposition.Alignment.end)
         }.pickerStyle(.segmented)
-        Stepper("간격 \(spacing) px", value: $spacing, in: 0...1024)
+        Stepper("간격 \(state.spacing) px", value: $state.spacing, in: 0...1024)
         HStack {
-            Toggle("투명 배경", isOn: $transparent)
+            Toggle("투명 배경", isOn: $state.transparent)
             Spacer()
-            ColorPicker("배경색", selection: $background, supportsOpacity: false).disabled(transparent)
+            ColorPicker("배경색", selection: $state.background, supportsOpacity: false).disabled(state.transparent)
         }
     }
 
     /// 일반 캡처와 동일하게 저장 성공 후에만 히스토리에 남긴다.
     private func save() {
-        guard let result else { return }
-        saving = true
+        guard let result = state.result else { return }
+        state.saving = true
         Task {
             await exporter.export(result, scale: 1, copy: false, save: true, overwriting: nil, screen: nil)
-            saving = false
+            state.saving = false
         }
     }
 }

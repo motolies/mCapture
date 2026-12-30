@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 /// 민감·임시 항목은 데이터를 요청하기 전에 형식 목록만 보고 건너뛴다.
@@ -155,14 +156,20 @@ final class ClipboardHistory: ObservableObject {
     }
 }
 
+/// 클립보드 목록의 검색어. Command Line Tools에는 @State 매크로 플러그인이 없어 ObservableObject로 둔다
+@MainActor
+private final class ClipboardListState: ObservableObject {
+    @Published var query = ""
+}
+
 private struct ClipboardList: View {
     @ObservedObject var history: ClipboardHistory
-    @State private var query = ""
+    @StateObject private var state = ClipboardListState()
 
     var body: some View {
-        let items = history.buffer.entries.filter { $0.matches(query) }
+        let items = history.buffer.entries.filter { $0.matches(state.query) }
         VStack(alignment: .leading, spacing: 12) {
-            TextField("텍스트 검색 · 이미지는 ‘이미지’ 입력", text: $query)
+            TextField("텍스트 검색 · 이미지는 ‘이미지’ 입력", text: $state.query)
                 .textFieldStyle(.roundedBorder)
             List(items) { item in
                 HStack {
@@ -176,7 +183,7 @@ private struct ClipboardList: View {
             }
             .overlay {
                 if items.isEmpty {
-                    Text(query.isEmpty ? "기능을 켠 뒤 복사한 항목이 여기에 표시됩니다." : "검색 결과가 없습니다.")
+                    Text(state.query.isEmpty ? "기능을 켠 뒤 복사한 항목이 여기에 표시됩니다." : "검색 결과가 없습니다.")
                         .foregroundStyle(.secondary)
                 }
             }

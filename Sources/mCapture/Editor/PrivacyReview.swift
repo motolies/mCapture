@@ -1,3 +1,4 @@
+import Combine
 import MCaptureCore
 import SwiftUI
 
@@ -9,11 +10,17 @@ struct PrivacyReview: Identifiable {
     let candidates: [PrivacyCandidate]
 }
 
+/// 가리기에서 제외한 후보. Command Line Tools에는 @State 매크로 플러그인이 없어 ObservableObject로 둔다
+@MainActor
+private final class PrivacyReviewState: ObservableObject {
+    @Published var excluded = Set<Int>()
+}
+
 struct PrivacyReviewView: View {
     let review: PrivacyReview
     let apply: ([PrivacyCandidate]) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var excluded = Set<Int>()
+    @StateObject private var state = PrivacyReviewState()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -28,7 +35,7 @@ struct PrivacyReviewView: View {
                         GeometryReader { geometry in
                             let factor = geometry.size.width / CGFloat(review.image.width)
                             ForEach(review.candidates.indices, id: \.self) { index in
-                                if !excluded.contains(index) {
+                                if !state.excluded.contains(index) {
                                     let box = review.candidates[index].bounds
                                     Rectangle()
                                         .fill(.red.opacity(0.3))
@@ -42,8 +49,8 @@ struct PrivacyReviewView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 List(review.candidates.indices, id: \.self) { index in
                     let item = review.candidates[index]
-                    Toggle(isOn: Binding(get: { !excluded.contains(index) }, set: { checked in
-                        if checked { excluded.remove(index) } else { excluded.insert(index) }
+                    Toggle(isOn: Binding(get: { !state.excluded.contains(index) }, set: { checked in
+                        if checked { state.excluded.remove(index) } else { state.excluded.insert(index) }
                     })) {
                         VStack(alignment: .leading) {
                             Text(item.kind.rawValue).font(.caption).foregroundStyle(.secondary)
@@ -54,16 +61,16 @@ struct PrivacyReviewView: View {
                 .frame(width: 235)
             }
             HStack {
-                Button("전체 선택") { excluded.removeAll() }
-                Button("선택 해제") { excluded = Set(review.candidates.indices) }
+                Button("전체 선택") { state.excluded.removeAll() }
+                Button("선택 해제") { state.excluded = Set(review.candidates.indices) }
                 Spacer()
                 Button("취소") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("\(review.candidates.count - excluded.count)개 가리기") {
-                    let selected = review.candidates.indices.filter { !excluded.contains($0) }
+                Button("\(review.candidates.count - state.excluded.count)개 가리기") {
+                    let selected = review.candidates.indices.filter { !state.excluded.contains($0) }
                     apply(selected.map { review.candidates[$0] })
                     dismiss()
                 }
-                .disabled(excluded.count == review.candidates.count)
+                .disabled(state.excluded.count == review.candidates.count)
                 .keyboardShortcut(.defaultAction)
             }
         }
